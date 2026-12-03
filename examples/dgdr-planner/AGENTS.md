@@ -192,8 +192,10 @@ not a full certification:
 Standalone `vllm serve` on the same image isolated the first two rows (context validation and the
 RoPE override format). The capture-size overflow showed up only through the operator, in the
 generated decode worker (512 sizes). With both model fixes applied and the capture-size lists
-removed, the generated disaggregated DGD started through the operator and served the trace and one
-122,625-token prompt. Re-check all of these on the runtime image your Candidate actually uses;
+removed, the generated disaggregated DGD started through the operator, passed a 20-request
+streaming smoke test from the trace, and answered one 122,625-token prompt through the frontend. It
+was not load-tested; the replay measurements above used the adapted recipe and the aggregated
+Candidate. Re-check all of these on the runtime image your Candidate actually uses;
 recipes pin older runtimes.
 
 **Starts, but slow or fragile without these:**
