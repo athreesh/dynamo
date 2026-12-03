@@ -259,14 +259,23 @@ kubectl get dgdc $C -o json > cand.json
 python3 candidate_to_dgd.py cand.json --name my-model --planner planner.json > my-model.yaml
 ```
 
-- **Prometheus:** `optimization_target: sla` reads live TTFT/ITL from Prometheus; install it first.
-- **`max_gpu_budget`:** sets the ceiling the Planner may scale to.
+- **Prometheus:** throughput scaling reads live TTFT/ITL from Prometheus; install it first. Without it, set
+  `enable_throughput_scaling: false`: load scaling reads per-step metrics (FPM) straight from the workers
+  and works on its own (Prometheus warnings in the Planner log are then harmless).
+- **`max_gpu_budget`:** sets the ceiling the Planner may scale to. It does not check free GPUs: set it to
+  what the cluster can actually schedule. The Planner counts a replica it asked for as capacity even
+  while that pod is Pending, and holds (seen on H200 for 5–8 minutes at 100× over SLA).
+- **Cold start:** the exported Planner gets no perf data from DGDR (`source=fallback_regression`); it
+  needs a few live samples (~40 s under load) before its first decision. A new replica takes as long
+  as a model load (18 min from a block volume on H200), so the weight source decides whether
+  scaling helps a burst at all.
 - **Image:** derived from the runtime image (`vllm-runtime` becomes `dynamo-planner`, same tag);
   fix the runtime image first if it lost its `-nightly` suffix, or pass `--image`.
-- **Checked:** the config validates as `PlannerConfig`, and the DGD and ConfigMap pass a strict
-  server-side dry-run. Not yet run on GPUs.
+- **Checked on H200 (2026-12-03, TP2 variants):** the Planner starts in the vcluster with no extra
+  RBAC, reads FPM, and scales disagg prefill/decode and agg workers through the operator
+  (load scaling only). Details: thread storage `planner-run/REPORT.md`.
 
-Create the DGD and check (**unverified on GPUs**):
+Create the DGD and check:
 
 ```bash
 kubectl create -f my-model.yaml
@@ -337,6 +346,9 @@ Re-fit triggers:
 | `unknown field "spec.components[N].scalingAdapter.enabled"` | `enabled` is the v1alpha1 field; v1beta1 opts in with `scalingAdapter: {}` | use `{}` |
 | Every Candidate `Valid=False` after adding overrides | the override names a component this mode does not generate (the `overrides.dgd` API requires existing components) | one mode per Request |
 | Worker crashes at startup | see the table in step 5 | step 5 |
+| Planner holds at "current=2" while load climbs | the replica it added is Pending (no free GPUs); it counts it anyway | budget ≤ schedulable GPUs; watch for Pending pods |
+| Agg Planner logs `insufficient data (n/5)` | no pre-deployment perf data; learning from live FPM | wait ~40 s under load |
+| Pods `CreateContainerConfigError`: `hf-token-secret` not found | the Candidate references it | create it (empty is fine with offline weights) |
 | Candidate shows no Planner metrics | Planner-in-the-loop published nothing | judge Planner on the deployment |
 
 ## What should get easier (tracked in the workload-fit design)

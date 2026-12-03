@@ -6,9 +6,9 @@
 #                             integer 1..max_num_seqs, which overflows the TP4 custom all-reduce buffer.
 #                             vLLM keeps the last occurrence of a flag, so the appended list wins.
 # Overrides name existing components, so pin one mode per Request: prefill+decode here, `worker` for agg.
-# Verified: the Candidate is Valid=True (strict dry-run) and carries both. On H200, E1c started with this
-# --hf-overrides and with vLLM's default capture sizes (this same list, for decode at max_num_seqs 512).
-# This exact Request has not been deployed on GPUs; prefill here also runs 512 sequences.
+# Verified: the Candidate is Valid=True (strict dry-run) and carries both. On H200 its exported DGD (at TP2,
+# to fit free GPUs) started with both fixes: vLLM warned about the duplicate flag and used the 51 sizes, and a
+# 122k-token prompt was answered correctly. The TP4 all-reduce overflow itself was not re-tested at TP2.
 apiVersion: nvidia.com/v1beta2
 kind: DynamoGraphDeploymentRequest
 spec:
