@@ -186,7 +186,7 @@ not a full certification:
 | `RuntimeError: Rank data buffer is overflowed by 53921` while capturing CUDA graphs (TP4 decode) | Candidate passes `--cudagraph-capture-sizes` with every integer 1..`max-num-seqs` (512 sizes) | remove `--cudagraph-capture-sizes` and let vLLM pick its default sizes |
 | `ImagePullBackOff` on `vllm-runtime:<nightly tag>` | nightly `-nightly` repository suffix dropped | use `vllm-runtime-nightly:<tag>` (fix: ai-dynamo/dynamo#19991) |
 | `Free memory on device cuda:3 (9.65/139.84 GiB) ... less than desired GPU memory utilization` | recipe workers run `privileged: true`, see all 8 GPUs, and both pick devices 0-3 when they share a node | drop `privileged`, keep `IPC_LOCK`; `rdma/ib` comes from the device plugin |
-| `nixlNoTelemetryError: NIXL_ERR_NO_TELEMETRY`, then "Failing 1 request(s) due to KV load failure" | recipe sets `NIXL_TELEMETRY_ENABLE=y`; the nightly pins NIXL telemetry to a no-op exporter | remove the `NIXL_TELEMETRY_*` variables |
+| `nixlNoTelemetryError: NIXL_ERR_NO_TELEMETRY`, then "Failing 1 request(s) due to KV load failure" | recipe enables NIXL Prometheus telemetry on one fixed port per worker; with TP>1 the other ranks cannot bind it ("could not be bound") and their transfers fail | remove the `NIXL_TELEMETRY_*` variables (what we measured with), or give each rank its own port |
 
 The model-fact fixes (first three rows) were checked first with standalone `vllm serve` on the same
 image and flags, then through the operator: the generated DGD with the override passed context
