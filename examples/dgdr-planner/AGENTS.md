@@ -172,9 +172,15 @@ kubectl get dgdc $C -o json | jq -e 'if any(.status.conditions[]?; .type=="Valid
 
 The generated DGD **does not carry the recipe's deployment settings**. On the 20261130 nightly
 (vLLM 0.34) the disaggregated Qwen3-32B Candidate (1P1D TP4, 131k context) did not start as
-emitted; the aggregated TP4×1 Candidate (40,960 context) did. Before you create it, fix it in `my-model.yaml` (or in
-`spec.overrides.dgd` on the Request, keyed by the generated component names, so every Candidate
-carries the fix).
+emitted; the aggregated TP4×1 Candidate (40,960 context) did.
+
+Put the model fixes on the Request, not in each exported file: `spec.overrides.dgd` with
+`$patch: {args: append}` adds args to every Candidate's workers, and vLLM keeps the last
+occurrence of a repeated flag. [`long-context-recipe.yaml`](long-context-recipe.yaml) carries the
+RoPE override and a sane capture-size list this way; its Candidate is `Valid=True` with both.
+Overrides name existing components, so pin one mode per Request (`prefill` + `decode`, or `worker`).
+Deployment settings that differ by cluster (interconnect, model source) can go there too, or in
+`my-model.yaml`.
 
 What we hit deploying the Qwen3-32B Candidates through the operator on Nebius H200 (evidence:
 `gpu-proof/REPORT.md` in the replication notes). Each fix below is what made the next step work,
@@ -182,9 +188,9 @@ not a full certification:
 
 | Symptom (worker log) | Cause | Fix |
 |---|---|---|
-| `User-specified max_model_len (131072) is greater than the derived max_model_len (... 40960 ...)` | Candidate keeps the recipe's context length but drops its RoPE overrides | add `--hf-overrides` (format below) or lower `--max-model-len` to the model's native length |
+| `User-specified max_model_len (131072) is greater than the derived max_model_len (... 40960 ...)` | Candidate keeps the recipe's context length but drops its RoPE overrides | append `--hf-overrides` (format below) through `spec.overrides.dgd`, or lower `--max-model-len` to the model's native length |
 | `TypeError: unsupported operand type(s) for ** or pow(): 'NoneType' and 'Tensor'` in `yarn_scaling_rope.py` | recipe's override uses the deprecated `rope_scaling` key; vLLM 0.34 loses `rope_theta` | `{"rope_parameters":{"rope_type":"yarn","factor":4.0,"original_max_position_embeddings":32768,"rope_theta":1000000},"max_position_embeddings":131072}` |
-| `RuntimeError: Rank data buffer is overflowed by 53921` while capturing CUDA graphs (TP4 decode) | Candidate passes `--cudagraph-capture-sizes` with every integer 1..`max-num-seqs` (512 sizes) | remove `--cudagraph-capture-sizes` and let vLLM pick its default sizes |
+| `RuntimeError: Rank data buffer is overflowed by 53921` while capturing CUDA graphs (TP4 decode) | Candidate passes `--cudagraph-capture-sizes` with every integer 1..`max-num-seqs` (512 sizes) | remove `--cudagraph-capture-sizes`, or append vLLM's default list (`1 2 4 8 16 ... 248 256 272 ... 512`) through `spec.overrides.dgd` |
 | `ImagePullBackOff` on `vllm-runtime:<nightly tag>` | nightly `-nightly` repository suffix dropped | use `vllm-runtime-nightly:<tag>` (fix: ai-dynamo/dynamo#19991) |
 | `Free memory on device cuda:3 (9.65/139.84 GiB) ... less than desired GPU memory utilization` | recipe workers run `privileged: true`, see all 8 GPUs, and both pick devices 0-3 when they share a node | drop `privileged`, keep `IPC_LOCK`; `rdma/ib` comes from the device plugin |
 | `nixlNoTelemetryError: NIXL_ERR_NO_TELEMETRY`, then "Failing 1 request(s) due to KV load failure" | recipe enables NIXL Prometheus telemetry on one fixed port per worker; with TP>1 the other ranks cannot bind it ("could not be bound") and their transfers fail | remove the `NIXL_TELEMETRY_*` variables (what we measured with), or give each rank its own port |
@@ -223,27 +229,29 @@ Pick one per cluster; DGDR does not choose it for you today.
   references it). A placeholder token does not help: it gets 401, and anonymous requests from a
   shared egress get 429.
 
-Then add a Planner component (the generated DGD has none):
+Then add a Planner. v1beta2 Requests have no Planner field, and `spec.overrides.dgd` cannot add a
+component, so add it when you export. [`candidate_to_dgd.py`](candidate_to_dgd.py) does what
+v1beta1 DGDR did: a `Planner` component reading its config from a ConfigMap, and
+`scalingAdapter: {}` on the workers it scales (on v1beta1 the empty object is the opt-in; without
+it the Planner cannot change replicas). It fills `environment`, `backend`, `mode`, `model_name`
+and `namespace` from the Candidate; you give the SLA and budget:
 
-```yaml
-  - name: Planner
-    type: planner
-    replicas: 1
-    podTemplate:
-      spec:
-        containers:
-        - name: main
-          image: nvcr.io/nvidia/ai-dynamo/dynamo-planner:<operator version>
-          command: [python3, -m, dynamo.planner]
-          args: [--config, '{"environment": "kubernetes", "backend": "vllm", "mode": "disagg",
-            "optimization_target": "sla", "ttft_ms": 2000, "itl_ms": 25, "max_gpu_budget": 16,
-            "enable_load_scaling": true, "enable_throughput_scaling": true,
-            "throughput_adjustment_interval_seconds": 60, "load_adjustment_interval_seconds": 5}']
+```bash
+cat > planner.json <<'JSON'
+{"optimization_target": "sla", "ttft_ms": 3000, "itl_ms": 40, "max_gpu_budget": 16,
+ "enable_load_scaling": true, "enable_throughput_scaling": true,
+ "throughput_adjustment_interval_seconds": 60, "load_adjustment_interval_seconds": 5}
+JSON
+kubectl get dgdc $C -o json > cand.json
+python3 candidate_to_dgd.py cand.json --name my-model --planner planner.json > my-model.yaml
 ```
 
 - **Prometheus:** `optimization_target: sla` reads live TTFT/ITL from Prometheus; install it first.
-- **`mode`:** must match the winner, `agg` or `disagg`.
 - **`max_gpu_budget`:** sets the ceiling the Planner may scale to.
+- **Image:** derived from the runtime image (`vllm-runtime` becomes `dynamo-planner`, same tag);
+  fix the runtime image first if it lost its `-nightly` suffix, or pass `--image`.
+- **Checked:** the config validates as `PlannerConfig`, and the DGD and ConfigMap pass a strict
+  server-side dry-run. Not yet run on GPUs.
 
 Create the DGD and check (**unverified on GPUs**):
 
@@ -313,6 +321,8 @@ Re-fit triggers:
 | Run exit 124 | sweeper timeout | fewer trials or Planner knobs, raise `candidate_timeout_seconds` |
 | Run Job pending | ResourceQuota or missing LimitRange | check `kubectl describe quota` and LimitRange |
 | Candidate image pull fails | nightly repository suffix dropped | fix the image or use `poc/dgdr-recipe-fit` |
+| `unknown field "spec.components[N].scalingAdapter.enabled"` | `enabled` is the v1alpha1 field; v1beta1 opts in with `scalingAdapter: {}` | use `{}` |
+| Every Candidate `Valid=False` after adding overrides | the override names a component this mode does not generate (the `overrides.dgd` API requires existing components) | one mode per Request |
 | Worker crashes at startup | see the table in step 5 | step 5 |
 | Candidate shows no Planner metrics | Planner-in-the-loop published nothing | judge Planner on the deployment |
 

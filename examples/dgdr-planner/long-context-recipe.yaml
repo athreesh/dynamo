@@ -1,0 +1,161 @@
+# The baseline recipe (1P1D TP4, 131k context), with the two model fixes carried into every Candidate
+# through spec.overrides.dgd, so no Candidate needs hand edits for them:
+#   --hf-overrides            YaRN x4 in the rope_parameters form vLLM 0.34 accepts (rope_scaling crashes).
+#                             The values come from the model card, not config.json; set your model's.
+#   --cudagraph-capture-sizes vLLM's default list for max 512 (51 sizes). The generated list is every
+#                             integer 1..max_num_seqs, which overflows the TP4 custom all-reduce buffer.
+#                             vLLM keeps the last occurrence of a flag, so the appended list wins.
+# Overrides name existing components, so pin one mode per Request: prefill+decode here, `worker` for agg.
+# Verified: the Candidate is Valid=True (strict dry-run) and carries both. On H200, E1c started with this
+# --hf-overrides and with vLLM's default capture sizes (this same list, for decode at max_num_seqs 512).
+# This exact Request has not been deployed on GPUs; prefill here also runs 512 sequences.
+apiVersion: nvidia.com/v1beta2
+kind: DynamoGraphDeploymentRequest
+spec:
+  model:
+    name: Qwen/Qwen3-32B
+  backends:
+  - vllm
+  hardware:
+    gpu:
+      sku: h200_sxm
+      budget: 16
+    numGpusPerNode: 8
+  workload:
+    trace:
+      format: Dynamo
+      source:
+        persistentVolumeClaim:
+          claimName: my-traces
+          subPath: my-workload.jsonl.gz
+  objective:
+    mode: Optimize
+    metric: GoodputPerGPU
+    sla:
+      ttftMs: 2000
+      itlMs: 25
+  recommendation:
+    maxCandidates: 4
+  aisim:
+    inputOverrides:
+      optimizer:
+        algorithm: random
+        max_trials: 1
+        parallelism: 4
+        candidate_timeout_seconds: 900
+        seed: 1
+      engine:
+        mode: disaggregated
+        backend: vllm
+        context_length: 131072
+        workers:
+          aggregated:
+            $null: true
+          prefill:
+            parallelism:
+              preset:
+              - tensor: 4
+                pipeline: 1
+                attention_data: 1
+                moe_tensor: 1
+                moe_expert: 1
+                replicas: 1
+            kv_cache:
+              block_size: 64
+              prefix_caching: true
+            scheduler:
+              max_sequences: 512
+              max_batched_tokens: 8192
+          decode:
+            parallelism:
+              preset:
+              - tensor: 4
+                pipeline: 1
+                attention_data: 1
+                moe_tensor: 1
+                moe_expert: 1
+                replicas: 1
+            kv_cache:
+              block_size: 64
+              prefix_caching: false
+            scheduler:
+              max_sequences: 512
+              max_batched_tokens: 8192
+  overrides:
+    dgd:
+      apiVersion: nvidia.com/v1beta1
+      kind: DynamoGraphDeployment
+      spec:
+        components:
+        - name: prefill
+          podTemplate:
+            spec:
+              containers:
+              - name: main
+                $patch:
+                  args: append
+                args: &id001
+                - --hf-overrides
+                - '{"max_position_embeddings":131072,"rope_parameters":{"rope_type":"yarn","factor":4.0,"original_max_position_embeddings":32768,"rope_theta":1000000.0}}'
+                - --cudagraph-capture-sizes
+                - '1'
+                - '2'
+                - '4'
+                - '8'
+                - '16'
+                - '24'
+                - '32'
+                - '40'
+                - '48'
+                - '56'
+                - '64'
+                - '72'
+                - '80'
+                - '88'
+                - '96'
+                - '104'
+                - '112'
+                - '120'
+                - '128'
+                - '136'
+                - '144'
+                - '152'
+                - '160'
+                - '168'
+                - '176'
+                - '184'
+                - '192'
+                - '200'
+                - '208'
+                - '216'
+                - '224'
+                - '232'
+                - '240'
+                - '248'
+                - '256'
+                - '272'
+                - '288'
+                - '304'
+                - '320'
+                - '336'
+                - '352'
+                - '368'
+                - '384'
+                - '400'
+                - '416'
+                - '432'
+                - '448'
+                - '464'
+                - '480'
+                - '496'
+                - '512'
+        - name: decode
+          podTemplate:
+            spec:
+              containers:
+              - name: main
+                $patch:
+                  args: append
+                args: *id001
+metadata:
+  name: qwen-recipe-131k
