@@ -170,8 +170,9 @@ kubectl get dgdc $C -o json | jq -e 'if any(.status.conditions[]?; .type=="Valid
         metadata: {name: "my-model"}, spec: .spec} else error("not Valid") end' > my-model.yaml
 ```
 
-The generated DGD **does not carry the recipe's deployment settings**, and on the 20261130 nightly
-(vLLM 0.34) it does not start as emitted. Before you create it, fix it in `my-model.yaml` (or in
+The generated DGD **does not carry the recipe's deployment settings**. On the 20261130 nightly
+(vLLM 0.34) the disaggregated Qwen3-32B Candidate (1P1D TP4, 131k context) did not start as
+emitted; the aggregated TP4×1 Candidate (40,960 context) did. Before you create it, fix it in `my-model.yaml` (or in
 `spec.overrides.dgd` on the Request, keyed by the generated component names, so every Candidate
 carries the fix).
 
@@ -188,10 +189,12 @@ not a full certification:
 | `Free memory on device cuda:3 (9.65/139.84 GiB) ... less than desired GPU memory utilization` | recipe workers run `privileged: true`, see all 8 GPUs, and both pick devices 0-3 when they share a node | drop `privileged`, keep `IPC_LOCK`; `rdma/ib` comes from the device plugin |
 | `nixlNoTelemetryError: NIXL_ERR_NO_TELEMETRY`, then "Failing 1 request(s) due to KV load failure" | recipe enables NIXL Prometheus telemetry on one fixed port per worker; with TP>1 the other ranks cannot bind it ("could not be bound") and their transfers fail | remove the `NIXL_TELEMETRY_*` variables (what we measured with), or give each rank its own port |
 
-The model-fact fixes (first three rows) were checked first with standalone `vllm serve` on the same
-image and flags, then through the operator: the generated DGD with the override passed context
-validation and then hit the CUDA-graph overflow. Re-check all of them on the runtime image your
-Candidate actually uses; recipes pin older runtimes.
+Standalone `vllm serve` on the same image isolated the first two rows (context validation and the
+RoPE override format). The capture-size overflow showed up only through the operator, in the
+generated decode worker (512 sizes). With both model fixes applied and the capture-size lists
+removed, the generated disaggregated DGD started through the operator and served the trace and one
+122,625-token prompt. Re-check all of these on the runtime image your Candidate actually uses;
+recipes pin older runtimes.
 
 **Starts, but slow or fragile without these:**
 - **Interconnect** from the cloud overlay, e.g. Nebius IB: `rdma/ib` resource, `/dev/infiniband`
