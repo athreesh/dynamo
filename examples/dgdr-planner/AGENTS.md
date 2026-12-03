@@ -142,9 +142,13 @@ Decision rule:
 2. Rank the rest by goodput per GPU (`goodput / gpus`).
 3. Keep the recipe unless the winner beats it by more than the seed-to-seed noise.
 4. Check the winner at your peak rate too (`workload.trace.replay.arrivalSpeedupRatio`, or a
-   peak window). In our test the recipe was 2× over-provisioned at the average rate, but beat
-   search by 48% at 4× load. The shape that is right at the average can be wrong at the peak.
+   peak window). In our test the recipe was 2× over-provisioned at the average rate (confirmed on H200: agg TP4×1
+   met the SLA on 4 GPUs), while at 4× load agg TP4×1 collapsed and the recipe held 51% SLA. The shape that is right at the average can be wrong at the peak.
    Planner covers that gap only if the shape can scale.
+5. Do not trust simulated SLA attainment near saturation. On H200 the simulator matched the 1×
+   replay closely (goodput exact, p90 ITL within 8%) but predicted 100% SLA for the recipe at 4×
+   where the GPUs delivered 51% (decode KV cache at 99.7%). Replay your peak window on GPUs before
+   choosing a fixed shape for it, or let Planner add replicas.
 
 **Planner in the loop during search (`inputOverrides.planner`): treat it as unreliable.** Today:
 - the predict-docs key `target` is rejected (use `policy`, `max_num_gpus`, `min_workers`);
@@ -166,32 +170,53 @@ kubectl get dgdc $C -o json | jq -e 'if any(.status.conditions[]?; .type=="Valid
         metadata: {name: "my-model"}, spec: .spec} else error("not Valid") end' > my-model.yaml
 ```
 
-The generated DGD **does not carry the recipe's deployment settings**. Before you create it, copy
-them from the recipe into `my-model.yaml` (or into `spec.overrides.dgd` on the Request, keyed by the
-generated component names, so every Candidate carries them).
+The generated DGD **does not carry the recipe's deployment settings**, and on the 20261130 nightly
+(vLLM 0.34) it does not start as emitted. Before you create it, fix it in `my-model.yaml` (or in
+`spec.overrides.dgd` on the Request, keyed by the generated component names, so every Candidate
+carries the fix).
 
-**Will not start without these:**
-- **Model facts:** RoPE/YaRN overrides whenever `--max-model-len` exceeds the model's native
-  context. Qwen3-32B is natively 40,960; the generated DGD keeps `--max-model-len 131072` and drops
-  the override, and vLLM refuses to start ("User-specified max_model_len (131072) is greater than
-  the derived max_model_len"). Verified on H200 with the 20261130 nightly (vLLM 0.34).
-  **Do not copy the recipe's override as is**: it uses the deprecated `rope_scaling` key, written
-  for the runtime the recipe pins, and on vLLM 0.34 it crashes during model init
-  (`TypeError: ... 'NoneType' and 'Tensor'`, because `rope_theta` is lost). On vLLM 0.34 this works,
-  and served a 122k-token prompt correctly:
-  `--hf-overrides '{"rope_parameters":{"rope_type":"yarn","factor":4.0,"original_max_position_embeddings":32768,"rope_theta":1000000},"max_position_embeddings":131072}'`.
-  Check the override against the runtime image the Candidate uses, not the recipe's.
-- **Image:** check that the image tag exists in the repository the operator wrote. Nightly tags
-  live in `*-nightly` repositories; the nightly operator writes the stable repository name.
-  This is fixed on branch `poc/dgdr-recipe-fit`.
+What we hit deploying the Qwen3-32B Candidates through the operator on Nebius H200 (evidence:
+`gpu-proof/REPORT.md` in the replication notes). Each fix below is what made the next step work,
+not a full certification:
 
-**Starts, but slow or fragile:**
+| Symptom (worker log) | Cause | Fix |
+|---|---|---|
+| `User-specified max_model_len (131072) is greater than the derived max_model_len (... 40960 ...)` | Candidate keeps the recipe's context length but drops its RoPE overrides | add `--hf-overrides` (format below) or lower `--max-model-len` to the model's native length |
+| `TypeError: unsupported operand type(s) for ** or pow(): 'NoneType' and 'Tensor'` in `yarn_scaling_rope.py` | recipe's override uses the deprecated `rope_scaling` key; vLLM 0.34 loses `rope_theta` | `{"rope_parameters":{"rope_type":"yarn","factor":4.0,"original_max_position_embeddings":32768,"rope_theta":1000000},"max_position_embeddings":131072}` |
+| `RuntimeError: Rank data buffer is overflowed by 53921` while capturing CUDA graphs (TP4 decode) | Candidate passes `--cudagraph-capture-sizes` with every integer 1..`max-num-seqs` (512 sizes) | remove `--cudagraph-capture-sizes` and let vLLM pick its default sizes |
+| `ImagePullBackOff` on `vllm-runtime:<nightly tag>` | nightly `-nightly` repository suffix dropped | use `vllm-runtime-nightly:<tag>` (fix: ai-dynamo/dynamo#19991) |
+| `Free memory on device cuda:3 (9.65/139.84 GiB) ... less than desired GPU memory utilization` | recipe workers run `privileged: true`, see all 8 GPUs, and both pick devices 0-3 when they share a node | drop `privileged`, keep `IPC_LOCK`; `rdma/ib` comes from the device plugin |
+| `nixlNoTelemetryError: NIXL_ERR_NO_TELEMETRY`, then "Failing 1 request(s) due to KV load failure" | recipe sets `NIXL_TELEMETRY_ENABLE=y`; the nightly pins NIXL telemetry to a no-op exporter | remove the `NIXL_TELEMETRY_*` variables |
+
+The model-fact fixes (first three rows) were checked first with standalone `vllm serve` on the same
+image and flags, then through the operator: the generated DGD with the override passed context
+validation and then hit the CUDA-graph overflow. Re-check all of them on the runtime image your
+Candidate actually uses; recipes pin older runtimes.
+
+**Starts, but slow or fragile without these:**
 - **Interconnect** from the cloud overlay, e.g. Nebius IB: `rdma/ib` resource, `/dev/infiniband`
   mount, NCCL/UCX env.
-- **Model cache:** PVC plus `HF_HOME`. Without it, every pod downloads the weights (about 65 GB for
-  Qwen3-32B).
+- **Model source** (see below). Without one, every pod downloads the weights (61 GB for Qwen3-32B),
+  and anonymous downloads from a shared cluster egress get HTTP 429.
 - **`/dev/shm`** volume, `--async-scheduling`, Prometheus annotations, GPU tolerations if your
-  nodes are tainted.
+  nodes are tainted, explicit CPU/memory if the namespace has a small default LimitRange.
+
+### Model sources
+
+Pick one per cluster; DGDR does not choose it for you today.
+
+- **Platform shared cache.** Some clusters provide a `shared-model-cache` claim in every namespace
+  and block private cache PVCs by policy. Mount it read-only and set `HF_HOME` to its root
+  (Hugging Face layout under `hub/`) and `HF_HUB_OFFLINE=1`. It is not reachable from inside a
+  vcluster whose PersistentVolumes are not synced.
+- **Your own volume.** A PVC with the snapshot under `hub/` (RWX across nodes; RWO only if all
+  workers share a node), mounted at `HF_HOME`. The first load from a network block disk was slow
+  (18 minutes for 61 GB with two readers); reloads on the same node took 4.5 s from page cache.
+- **ModelExpress.** Run a ModelExpress server and let workers fetch through it; the runtime logs
+  "Cannot connect to ModelExpress server ... Using direct download" when none is configured.
+- **Hugging Face with a token.** Put a real token in `hf-token-secret` (the Candidate already
+  references it). A placeholder token does not help: it gets 401, and anonymous requests from a
+  shared egress get 429.
 
 Then add a Planner component (the generated DGD has none):
 
@@ -283,8 +308,7 @@ Re-fit triggers:
 | Run exit 124 | sweeper timeout | fewer trials or Planner knobs, raise `candidate_timeout_seconds` |
 | Run Job pending | ResourceQuota or missing LimitRange | check `kubectl describe quota` and LimitRange |
 | Candidate image pull fails | nightly repository suffix dropped | fix the image or use `poc/dgdr-recipe-fit` |
-| vLLM rejects `max_model_len` | RoPE overrides not carried | step 5 |
-| `TypeError: ... 'NoneType' and 'Tensor'` in `yarn_scaling_rope.py` | recipe's `rope_scaling` override on a newer vLLM | use `rope_parameters` with `rope_theta` (step 5) |
+| Worker crashes at startup | see the table in step 5 | step 5 |
 | Candidate shows no Planner metrics | Planner-in-the-loop published nothing | judge Planner on the deployment |
 
 ## What should get easier (tracked in the workload-fit design)
