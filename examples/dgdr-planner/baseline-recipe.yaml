@@ -1,0 +1,76 @@
+# Step 2: score the Qwen3-32B Nebius recipe (1P1D, TP4, 8 GPUs) on my trace. One trial, nothing searched.
+# Every engine value is pinned; aggregated is removed with {$null: true} (kubectl strips plain null).
+apiVersion: nvidia.com/v1beta2
+kind: DynamoGraphDeploymentRequest
+spec:
+  model:
+    name: Qwen/Qwen3-32B
+  backends:
+  - vllm
+  hardware:
+    gpu:
+      sku: h200_sxm
+      budget: 16
+    numGpusPerNode: 8
+  workload:
+    trace:
+      format: Dynamo
+      source:
+        persistentVolumeClaim:
+          claimName: my-traces
+          subPath: my-workload.jsonl.gz
+  objective:
+    mode: Optimize
+    metric: GoodputPerGPU
+    sla:
+      ttftMs: 2000
+      itlMs: 25
+  recommendation:
+    maxCandidates: 4
+  aisim:
+    inputOverrides:
+      optimizer:
+        algorithm: random
+        max_trials: 1
+        parallelism: 4
+        candidate_timeout_seconds: 900
+        seed: 1
+      engine:
+        mode: disaggregated
+        backend: vllm
+        context_length: 131072
+        workers:
+          aggregated:
+            $null: true
+          prefill:
+            parallelism:
+              preset:
+              - tensor: 4
+                pipeline: 1
+                attention_data: 1
+                moe_tensor: 1
+                moe_expert: 1
+                replicas: 1
+            kv_cache:
+              block_size: 64
+              prefix_caching: true
+            scheduler:
+              max_sequences: 512
+              max_batched_tokens: 8192
+          decode:
+            parallelism:
+              preset:
+              - tensor: 4
+                pipeline: 1
+                attention_data: 1
+                moe_tensor: 1
+                moe_expert: 1
+                replicas: 1
+            kv_cache:
+              block_size: 64
+              prefix_caching: false
+            scheduler:
+              max_sequences: 512
+              max_batched_tokens: 8192
+metadata:
+  name: qwen-recipe-baseline

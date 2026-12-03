@@ -1,0 +1,41 @@
+# Step 3: same trace, SLA and budget; the engine is free except context_length, which matches the recipe.
+# Run it again with seed 2 and 3 before trusting a gap under 30%.
+apiVersion: nvidia.com/v1beta2
+kind: DynamoGraphDeploymentRequest
+spec:
+  model:
+    name: Qwen/Qwen3-32B
+  backends:
+  - vllm
+  hardware:
+    gpu:
+      sku: h200_sxm
+      budget: 16
+    numGpusPerNode: 8
+  workload:
+    trace:
+      format: Dynamo
+      source:
+        persistentVolumeClaim:
+          claimName: my-traces
+          subPath: my-workload.jsonl.gz
+  objective:
+    mode: Optimize
+    metric: GoodputPerGPU
+    sla:
+      ttftMs: 2000
+      itlMs: 25
+  recommendation:
+    maxCandidates: 4
+  aisim:
+    inputOverrides:
+      optimizer:
+        algorithm: random
+        max_trials: 32
+        parallelism: 4
+        candidate_timeout_seconds: 900
+        seed: 1
+      engine:
+        context_length: 131072
+metadata:
+  name: qwen-search
