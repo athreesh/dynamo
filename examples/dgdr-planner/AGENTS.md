@@ -34,7 +34,7 @@ on CPU). The steps marked **unverified on GPUs** have not run on a cluster with 
 | SLA: TTFT and ITL targets, ms | user | the search and the Planner both use them |
 | Workload: a trace, or ISL/OSL/rate | user | a trace is better: requirements alone understated p90 ITL by 15% in our test |
 | Recipe for (model, SKU), if any | `recipes/<model>/<backend>/` | baseline and deployment settings |
-| Model context and RoPE overrides used by the recipe | recipe `HF_OVERRIDES`, `--max-model-len` | must survive into the deployment (step 4) |
+| Model context and RoPE overrides used by the recipe | recipe `HF_OVERRIDES`, `--max-model-len` | must survive into the deployment, in the format the runtime accepts (step 5) |
 | Namespace ResourceQuota and LimitRange | `kubectl get quota,limitrange` | Run Jobs need a LimitRange; quota decides how many Runs fit at once |
 
 ## 1. Put the trace where DGDR can read it
@@ -171,9 +171,16 @@ them from the recipe into `my-model.yaml` (or into `spec.overrides.dgd` on the R
 generated component names, so every Candidate carries them).
 
 **Will not start without these:**
-- **Model facts:** the recipe's `HF_OVERRIDES` (RoPE/YaRN scaling and `max_position_embeddings`)
-  whenever `--max-model-len` exceeds the model's native context. Qwen3-32B is natively 40,960; the
-  generated DGD keeps `--max-model-len 131072` and drops the override.
+- **Model facts:** RoPE/YaRN overrides whenever `--max-model-len` exceeds the model's native
+  context. Qwen3-32B is natively 40,960; the generated DGD keeps `--max-model-len 131072` and drops
+  the override, and vLLM refuses to start ("User-specified max_model_len (131072) is greater than
+  the derived max_model_len"). Verified on H200 with the 20261130 nightly (vLLM 0.34).
+  **Do not copy the recipe's override as is**: it uses the deprecated `rope_scaling` key, written
+  for the runtime the recipe pins, and on vLLM 0.34 it crashes during model init
+  (`TypeError: ... 'NoneType' and 'Tensor'`, because `rope_theta` is lost). On vLLM 0.34 this works,
+  and served a 122k-token prompt correctly:
+  `--hf-overrides '{"rope_parameters":{"rope_type":"yarn","factor":4.0,"original_max_position_embeddings":32768,"rope_theta":1000000},"max_position_embeddings":131072}'`.
+  Check the override against the runtime image the Candidate uses, not the recipe's.
 - **Image:** check that the image tag exists in the repository the operator wrote. Nightly tags
   live in `*-nightly` repositories; the nightly operator writes the stable repository name.
   This is fixed on branch `poc/dgdr-recipe-fit`.
@@ -276,7 +283,8 @@ Re-fit triggers:
 | Run exit 124 | sweeper timeout | fewer trials or Planner knobs, raise `candidate_timeout_seconds` |
 | Run Job pending | ResourceQuota or missing LimitRange | check `kubectl describe quota` and LimitRange |
 | Candidate image pull fails | nightly repository suffix dropped | fix the image or use `poc/dgdr-recipe-fit` |
-| vLLM rejects `max_model_len` | `HF_OVERRIDES` not carried | step 5 |
+| vLLM rejects `max_model_len` | RoPE overrides not carried | step 5 |
+| `TypeError: ... 'NoneType' and 'Tensor'` in `yarn_scaling_rope.py` | recipe's `rope_scaling` override on a newer vLLM | use `rope_parameters` with `rope_theta` (step 5) |
 | Candidate shows no Planner metrics | Planner-in-the-loop published nothing | judge Planner on the deployment |
 
 ## What should get easier (tracked in the workload-fit design)
