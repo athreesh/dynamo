@@ -24,6 +24,19 @@ on CPU). The steps marked **unverified on GPUs** have not run on a cluster with 
 - **Engine changes** (parallelism, mode, batch limits, a new engine version) come only from a new
   DGDR search (step 6). You run that one; nothing triggers it automatically.
 
+## Ask the user first (agents)
+
+Do these yourself: draft and server-side dry-run Requests, run searches, read Candidates, export,
+check args with the runtime's parser, match worker logs against the table in step 5. Stop and ask
+before any of these:
+- raising GPU quota, or starting anything that holds GPUs;
+- policy exceptions: private model-cache volumes, `privileged` pods, reserved nodes;
+- going over the GPU-hour budget you were given;
+- changing a live deployment's traffic or replicas outside the Planner.
+
+After a deploy, write the measured TTFT/ITL/goodput next to the Candidate's simulated values
+(step 5); that is how the next search learns how far to trust the simulator.
+
 ## 0. Gather the facts first
 
 | Fact | Where it comes from | Why it matters |
