@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import re
 from dataclasses import dataclass
 from typing import Any, Protocol
@@ -19,9 +20,14 @@ _CONTEXT_LENGTH_ARG = {
     "trtllm": "--max-seq-len",
     "vllm": "--max-model-len",
 }
+_CONTEXT_CLAMP_ANNOTATION = "nvidia.com/dgdr-context-clamp"
+_HF_OVERRIDES_ARG = "--hf-overrides"
 _RUNTIME_VERSION_PATTERN = re.compile(
     r"^(0|[1-9][0-9]{0,3})\.(0|[1-9][0-9]{0,3})\.(0|[1-9][0-9]{0,3})$"
 )
+
+
+logger = logging.getLogger(__name__)
 
 
 def _runtime_version(runtime_image: str, override: str | None) -> str:
@@ -222,6 +228,8 @@ def _apply_context_length(dgd: dict[str, Any], candidate: CandidateLike) -> None
         set_unique_argument_value,
     )
 
+    context_length, hf_overrides = _fit_context_window(dgd, candidate, context_length)
+
     found_worker = False
     for component in dgd.get("spec", {}).get("components", []):
         if not isinstance(component, dict) or component.get("type") not in {
@@ -247,13 +255,98 @@ def _apply_context_length(dgd: dict[str, Any], candidate: CandidateLike) -> None
             raise CandidateMaterializationError(
                 "cannot safely materialize context_length into a shell-form worker command"
             )
-        container["args"] = set_unique_argument_value(
+        args = set_unique_argument_value(
             break_arguments(raw_args), arg_name, str(context_length)
         )
+        if hf_overrides is not None:
+            args = set_unique_argument_value(
+                args, _HF_OVERRIDES_ARG, json.dumps(hf_overrides, sort_keys=True)
+            )
+        container["args"] = args
     if not found_worker:
         raise CandidateMaterializationError(
             "renderer output has no worker for candidate context_length"
         )
+
+
+def _native_context_window(model_name: Any) -> int | None:
+    if not isinstance(model_name, str) or not model_name:
+        return None
+    from dynamo.profiler.utils.model_info import get_model_context_length
+
+    try:
+        return get_model_context_length(model_name)
+    except (OSError, RuntimeError, TypeError, ValueError):
+        logger.warning(
+            "Could not derive the context window of %s; keeping the Candidate's "
+            "context_length unchecked.",
+            model_name,
+            exc_info=True,
+        )
+        return None
+
+
+def _rope_window(rope_scaling: Any) -> int | None:
+    """Return factor * original_max_position_embeddings for valid RoPE facts."""
+    if not isinstance(rope_scaling, dict):
+        return None
+    factor = rope_scaling.get("factor")
+    original = rope_scaling.get("original_max_position_embeddings")
+    if isinstance(factor, bool) or not isinstance(factor, (int, float)):
+        return None
+    if isinstance(original, bool) or not isinstance(original, int):
+        return None
+    if factor < 1 or original < 1:
+        return None
+    return int(original * factor)
+
+
+def _fit_context_window(
+    dgd: dict[str, Any], candidate: CandidateLike, context_length: int
+) -> tuple[int, dict[str, Any] | None]:
+    """Keep context_length servable by the model.
+
+    Within the model's native window nothing changes. Beyond it, vLLM needs the
+    model's RoPE scaling facts (Candidate ``rope_scaling``, from the Request or
+    recipe) passed as ``--hf-overrides``; without them the length is clamped to
+    the native window and the reason is recorded on the DGD.
+    """
+    native = _native_context_window(candidate.config.get("model_name"))
+    if native is None or context_length <= native:
+        return context_length, None
+
+    rope_scaling = candidate.config.get("rope_scaling")
+    rope_window = _rope_window(rope_scaling)
+    backend = candidate.config.get("backend")
+    if backend == "vllm" and rope_window is not None and rope_window > native:
+        fitted = min(context_length, rope_window)
+        overrides = {"rope_scaling": rope_scaling, "max_position_embeddings": fitted}
+        if fitted == context_length:
+            return fitted, overrides
+        reason = (
+            f"context_length {context_length} exceeds the RoPE-scaled window "
+            f"{rope_window}; clamped to {fitted}"
+        )
+    else:
+        fitted, overrides = native, None
+        if backend != "vllm":
+            why = f"RoPE overrides are not rendered for backend {backend!r}"
+        elif rope_scaling is None:
+            why = "no rope_scaling facts were supplied"
+        else:
+            why = f"rope_scaling {rope_scaling!r} does not extend the window"
+        reason = (
+            f"context_length {context_length} exceeds the model's native window "
+            f"{native} and {why}; clamped to {native}"
+        )
+    logger.warning("%s", reason)
+    annotations = dgd.setdefault("metadata", {}).setdefault("annotations", {})
+    if not isinstance(annotations, dict):
+        raise CandidateMaterializationError(
+            "rendered DGD metadata.annotations must be an object"
+        )
+    annotations[_CONTEXT_CLAMP_ANNOTATION] = reason
+    return fitted, overrides
 
 
 _CAPTURE_SIZES_ARG = "--cudagraph-capture-sizes"

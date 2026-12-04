@@ -594,3 +594,81 @@ def test_generation_options_require_semver_image_without_override() -> None:
             runtime_image="nvcr.io/nvidia/ai-dynamo/vllm-runtime:latest",
             num_gpus_per_node=8,
         )
+
+
+_YARN = {"rope_type": "yarn", "factor": 4.0, "original_max_position_embeddings": 32768}
+
+
+def _patched_context(monkeypatch, native, **candidate_config) -> dict:
+    from dynamo.profiler.utils import model_info
+
+    _stub_dgd_finalization(monkeypatch)
+    monkeypatch.setattr(model_info, "get_model_context_length", lambda _m: native)
+    patched = base_module.patch_dgd_manifest(
+        _DENSE_CAPTURE_MANIFEST.format(sizes="1 2 4"),
+        _candidate(model_name="Qwen/Qwen3-32B", **candidate_config),
+        _options(),
+        dgd_name="sweeper-dgd",
+    )
+    return yaml.safe_load(patched)
+
+
+def _worker_args(dgd: dict) -> list[str]:
+    worker = next(c for c in dgd["spec"]["components"] if c["type"] == "decode")
+    return worker["podTemplate"]["spec"]["containers"][0]["args"]
+
+
+def _arg(args: list[str], name: str) -> str | None:
+    return args[args.index(name) + 1] if name in args else None
+
+
+def test_context_within_native_window_is_unchanged(monkeypatch) -> None:
+    dgd = _patched_context(monkeypatch, 40960, context_length=32768)
+
+    args = _worker_args(dgd)
+    assert _arg(args, "--max-model-len") == "32768"
+    assert "--hf-overrides" not in args
+    assert "nvidia.com/dgdr-context-clamp" not in dgd["metadata"].get("annotations", {})
+
+
+def test_context_beyond_window_emits_rope_overrides(monkeypatch) -> None:
+    dgd = _patched_context(
+        monkeypatch, 40960, context_length=131072, rope_scaling=_YARN
+    )
+
+    args = _worker_args(dgd)
+    assert _arg(args, "--max-model-len") == "131072"
+    assert json.loads(_arg(args, "--hf-overrides")) == {
+        "rope_scaling": _YARN,
+        "max_position_embeddings": 131072,
+    }
+    assert "nvidia.com/dgdr-context-clamp" not in dgd["metadata"].get("annotations", {})
+
+
+def test_context_beyond_window_without_rope_facts_clamps(monkeypatch) -> None:
+    dgd = _patched_context(monkeypatch, 40960, context_length=131072)
+
+    args = _worker_args(dgd)
+    assert _arg(args, "--max-model-len") == "40960"
+    assert "--hf-overrides" not in args
+    reason = dgd["metadata"]["annotations"]["nvidia.com/dgdr-context-clamp"]
+    assert "no rope_scaling facts" in reason and "40960" in reason
+
+
+def test_context_beyond_rope_window_clamps_to_it(monkeypatch) -> None:
+    dgd = _patched_context(
+        monkeypatch, 40960, context_length=262144, rope_scaling=_YARN
+    )
+
+    args = _worker_args(dgd)
+    assert _arg(args, "--max-model-len") == "131072"
+    assert json.loads(_arg(args, "--hf-overrides"))["max_position_embeddings"] == 131072
+    assert "RoPE-scaled window 131072" in (
+        dgd["metadata"]["annotations"]["nvidia.com/dgdr-context-clamp"]
+    )
+
+
+def test_unknown_native_window_keeps_candidate_context(monkeypatch) -> None:
+    dgd = _patched_context(monkeypatch, None, context_length=131072)
+
+    assert _arg(_worker_args(dgd), "--max-model-len") == "131072"
