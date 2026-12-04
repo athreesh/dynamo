@@ -355,7 +355,7 @@ type AISimSpec struct {
 	// no overrides. The dgdr_run member must remain an object, and its operator-owned
 	// transport, identity, and runtime fields name, max_candidates, snapshot_dir,
 	// runtime_image, runtime_version_override, derive_runtime_images,
-	// num_gpus_per_node, and namespace are operator-owned. Request and Run admission
+	// num_gpus_per_node, namespace, and cluster_profile are operator-owned. Request and Run admission
 	// rejects them, and the Run controller enforces its values while lowering the
 	// immutable snapshot. A typed spec.workload.trace is an underlay like the other
 	// typed fields: it supplies the default traffic.source (type trace, format

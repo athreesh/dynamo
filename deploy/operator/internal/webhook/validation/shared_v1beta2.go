@@ -160,6 +160,7 @@ func validateAISimSpec(
 	// Search overrides remain authoritative; only execution values coupled to the
 	// controller-owned Job and shared volume are reserved.
 	reserved := []string{
+		"cluster_profile",
 		"derive_runtime_images",
 		"is_pareto",
 		"max_candidates",

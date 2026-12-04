@@ -1480,7 +1480,10 @@ func TestV1beta2RunControllerFreezesClusterProfileIntoRunInput(t *testing.T) {
 }
 
 func TestV1beta2RunControllerOmitsClusterProfileByDefault(t *testing.T) {
-	f := newDGDRRunFixture(t, dgdrRunForTest(t, map[string]any{}))
+	// An override that bypassed admission must not reach the renderer either.
+	f := newDGDRRunFixture(t, dgdrRunForTest(t, map[string]any{
+		"dgdr_run": map[string]any{"cluster_profile": map[string]any{"all": map[string]any{}}},
+	}))
 
 	f.reconcile()
 

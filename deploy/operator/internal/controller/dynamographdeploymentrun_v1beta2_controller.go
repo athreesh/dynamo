@@ -960,12 +960,14 @@ func (r *DynamoGraphDeploymentRunV1beta2Reconciler) reconcileInput(
 	if err != nil {
 		return dgdrRunExecution{}, &dgdrRunPermanentExecutionError{cause: err}
 	}
+	// Operator-owned like runtime_image: only the operator's profile (or none) reaches the
+	// renderer, whatever a Request override supplied; frozen with the execution.
+	output, ok := input["dgdr_run"].(map[string]any)
+	if !ok {
+		return dgdrRunExecution{}, &dgdrRunPermanentExecutionError{cause: errors.New("AISimulate input has no dgdr_run section")}
+	}
+	delete(output, "cluster_profile")
 	if r.ClusterProfile != nil {
-		// Operator-owned like runtime_image: set after user overrides, frozen with the execution.
-		output, ok := input["dgdr_run"].(map[string]any)
-		if !ok {
-			return dgdrRunExecution{}, &dgdrRunPermanentExecutionError{cause: errors.New("AISimulate input has no dgdr_run section")}
-		}
 		output["cluster_profile"] = r.ClusterProfile
 	}
 	contents, err := aisimulate.MarshalInput(input)
