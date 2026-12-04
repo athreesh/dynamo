@@ -681,6 +681,19 @@ def test_unknown_native_window_keeps_candidate_context(monkeypatch) -> None:
     assert _arg(_worker_args(dgd), "--max-model-len") == "131072"
 
 
+def test_unknown_native_window_uses_complete_rope_facts(monkeypatch) -> None:
+    dgd = _patched_context(
+        monkeypatch, None, context_length=131072, rope_parameters=_YARN
+    )
+
+    args = _worker_args(dgd)
+    assert _arg(args, "--max-model-len") == "131072"
+    assert json.loads(_arg(args, "--hf-overrides")) == {
+        "rope_parameters": _YARN,
+        "max_position_embeddings": 131072,
+    }
+
+
 def test_rope_facts_without_theta_clamp(monkeypatch) -> None:
     legacy = {k: v for k, v in _YARN.items() if k != "rope_theta"}
     dgd = _patched_context(

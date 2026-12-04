@@ -320,12 +320,15 @@ def _fit_context_window(
     the Request or recipe) passed as ``--hf-overrides``; without them the length is clamped to
     the native window and the reason is recorded on the DGD.
     """
+    rope_parameters = candidate.config.get("rope_parameters")
+    rope_window = _rope_window(rope_parameters)
     native = _native_context_window(candidate.config.get("model_name"))
+    if native is None and rope_window is not None:
+        # Without model access, complete RoPE facts still state the unscaled window.
+        native = rope_parameters["original_max_position_embeddings"]
     if native is None or context_length <= native:
         return context_length, None
 
-    rope_parameters = candidate.config.get("rope_parameters")
-    rope_window = _rope_window(rope_parameters)
     backend = candidate.config.get("backend")
     if backend == "vllm" and rope_window is not None and rope_window > native:
         fitted = min(context_length, rope_window)
