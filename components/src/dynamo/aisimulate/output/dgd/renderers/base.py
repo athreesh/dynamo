@@ -368,6 +368,29 @@ def _fit_context_window(
     return fitted, overrides
 
 
+_HF_TOKEN_SECRET = "hf-token-secret"
+
+
+def _make_hf_token_optional(dgd: dict[str, Any]) -> None:
+    """Let pods start without the HF token Secret.
+
+    Public models, or weights in a mounted cache, need no token; a required
+    reference to a missing Secret keeps every pod in CreateContainerConfigError.
+    """
+    for component in dgd.get("spec", {}).get("components", []):
+        if not isinstance(component, dict):
+            continue
+        pod_spec = (component.get("podTemplate") or {}).get("spec") or {}
+        for key in ("containers", "initContainers"):
+            for container in pod_spec.get(key) or []:
+                if not isinstance(container, dict):
+                    continue
+                for source in container.get("envFrom") or []:
+                    ref = source.get("secretRef") if isinstance(source, dict) else None
+                    if isinstance(ref, dict) and ref.get("name") == _HF_TOKEN_SECRET:
+                        ref["optional"] = True
+
+
 _CAPTURE_SIZES_ARG = "--cudagraph-capture-sizes"
 
 
@@ -460,6 +483,7 @@ def patch_dgd_manifest(
     _apply_router_config(dgd, candidate)
     _apply_context_length(dgd, candidate)
     _drop_dense_capture_sizes(dgd, candidate)
+    _make_hf_token_optional(dgd)
 
     documents[dgd_index] = dgd
     metadata = dgd.setdefault("metadata", {})

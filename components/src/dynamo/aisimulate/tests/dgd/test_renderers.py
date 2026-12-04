@@ -706,3 +706,48 @@ def test_rope_facts_without_theta_clamp(monkeypatch) -> None:
     assert "rope_theta are required" in (
         dgd["metadata"]["annotations"]["nvidia.com/dgdr-context-clamp"]
     )
+
+
+def test_hf_token_secret_reference_is_optional(monkeypatch) -> None:
+    _stub_dgd_finalization(monkeypatch)
+    manifest = """
+apiVersion: nvidia.com/v1beta1
+kind: DynamoGraphDeployment
+metadata:
+  name: generated
+spec:
+  components:
+  - name: Frontend
+    type: frontend
+    podTemplate:
+      spec:
+        containers:
+        - name: main
+          envFrom:
+          - secretRef: {name: hf-token-secret}
+          - secretRef: {name: other-secret}
+  - name: worker
+    type: worker
+    podTemplate:
+      spec:
+        containers:
+        - name: main
+          envFrom:
+          - secretRef: {name: hf-token-secret}
+"""
+    dgd = yaml.safe_load(
+        base_module.patch_dgd_manifest(
+            manifest, _candidate(), _options(), dgd_name="sweeper-dgd"
+        )
+    )
+
+    refs = [
+        source["secretRef"]
+        for component in dgd["spec"]["components"]
+        for source in component["podTemplate"]["spec"]["containers"][0]["envFrom"]
+    ]
+    assert refs == [
+        {"name": "hf-token-secret", "optional": True},
+        {"name": "other-secret"},
+        {"name": "hf-token-secret", "optional": True},
+    ]
