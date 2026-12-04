@@ -1434,6 +1434,32 @@ func TestV1beta2RunControllerSeparatesDigestPinnedPlannerFromRuntimeSource(t *te
 	}
 }
 
+func TestV1beta2RunControllerDerivesRuntimeImagesFromConfiguredSource(t *testing.T) {
+	f := newDGDRRunFixture(t, dgdrRunForTest(t, map[string]any{}))
+	f.reconciler.PlannerImage = "ghcr.io/example/dynamo-planner:fork-4305718bc3"
+	f.reconciler.RuntimeImageSource = "nvcr.io/nvidia/ai-dynamo/dynamo-planner-nightly:20261130-9f1f082"
+	f.reconciler.DynamoVersion = "1.8.0"
+
+	f.reconcile()
+
+	job := f.job()
+	planner := containerNamed(t, job.Spec.Template.Spec.Containers, dgdrRunSweeperContainer)
+	if planner.Image != f.reconciler.PlannerImage {
+		t.Fatalf("planner image = %q, want the custom Planner build %q", planner.Image, f.reconciler.PlannerImage)
+	}
+	configMap := &corev1.ConfigMap{}
+	if err := f.client.Get(t.Context(), client.ObjectKeyFromObject(job), configMap); err != nil {
+		t.Fatalf("get execution ConfigMap: %v", err)
+	}
+	if got := configMap.Data[dgdrRunRuntimeImageSourceKey]; got != f.reconciler.RuntimeImageSource {
+		t.Fatalf("runtime image source = %q, want configured %q", got, f.reconciler.RuntimeImageSource)
+	}
+	input := dgdrRunInputFromConfigMap(t, f.client, job)
+	if got := input["dgdr_run"].(map[string]any)["runtime_image"]; got != f.reconciler.RuntimeImageSource {
+		t.Fatalf("dgdr_run.runtime_image = %v, want configured %q", got, f.reconciler.RuntimeImageSource)
+	}
+}
+
 func assertDGDRRunJobIsolation(
 	t *testing.T,
 	job *batchv1.Job,

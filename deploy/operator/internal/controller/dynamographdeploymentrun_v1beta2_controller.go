@@ -111,10 +111,14 @@ func (e *dgdrRunRetryableError) Unwrap() error { return e.cause }
 // this controller owns the Job reference, execution phase, timestamps and Completed.
 type DynamoGraphDeploymentRunV1beta2Reconciler struct {
 	client.Client
-	APIReader               client.Reader
-	Config                  *configv1alpha1.OperatorConfiguration
-	RuntimeConfig           *commoncontroller.RuntimeConfig
-	PlannerImage            string
+	APIReader     client.Reader
+	Config        *configv1alpha1.OperatorConfiguration
+	RuntimeConfig *commoncontroller.RuntimeConfig
+	PlannerImage  string
+	// RuntimeImageSource, when set, replaces PlannerImage as the published image
+	// from which backend runtime images are derived (e.g. a custom Planner build
+	// whose sibling runtime images are not published).
+	RuntimeImageSource      string
 	DynamoVersion           string
 	OperatorImage           string
 	OperatorImagePullPolicy corev1.PullPolicy
@@ -936,7 +940,11 @@ func (r *DynamoGraphDeploymentRunV1beta2Reconciler) reconcileInput(
 	if err != nil {
 		return dgdrRunExecution{}, &dgdrRunPermanentExecutionError{cause: err}
 	}
-	execution.RuntimeImageSource, err = dgdrRunRuntimeImageSource(execution.PlannerImage, execution.DynamoVersion)
+	runtimeSource := r.RuntimeImageSource
+	if runtimeSource == "" {
+		runtimeSource = execution.PlannerImage
+	}
+	execution.RuntimeImageSource, err = dgdrRunRuntimeImageSource(runtimeSource, execution.DynamoVersion)
 	if err != nil {
 		return dgdrRunExecution{}, &dgdrRunPermanentExecutionError{cause: err}
 	}

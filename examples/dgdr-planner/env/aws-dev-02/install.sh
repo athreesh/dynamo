@@ -21,7 +21,9 @@ export KUBECONFIG=$VCKUBE
 until kubectl get ns >/dev/null 2>&1; do sleep 2; done
 
 kubectl apply -f "$HERE/model-cache.yaml"
-helm dependency build "$REPO/deploy/helm/charts/platform" >/dev/null
+# update (not build): rebuilds the local operator subchart so fork chart changes are installed.
+helm dependency update --skip-refresh "$REPO/deploy/helm/charts/platform" >/dev/null
+"$HERE/check-images.sh"
 set_images=()
 if [ -n "${TAG:-}" ]; then
   set_images=(--set "dynamo-operator.controllerManager.manager.image.repository=$REG/dynamo-operator"

@@ -131,6 +131,8 @@ controllerManager:
     # spec.image. Empty derives dynamo-planner:<chart appVersion>, which only
     # exists for GA releases.
     dgdrDefaultImage: ""
+    # -- Published Dynamo image v1beta2 Runs derive backend runtime images from; empty uses the Planner image
+    dgdrRuntimeImageSource: ""
     resources:
       limits:
         cpu: 1024m

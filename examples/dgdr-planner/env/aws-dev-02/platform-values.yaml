@@ -4,6 +4,8 @@ dynamo-operator:
   controllerManager:
     manager:
       dgdrDefaultImage: nvcr.io/nvidia/ai-dynamo/dynamo-planner-nightly:20261130-9f1f082
+      # Worker images derive from this published nightly even when the Run uses a fork Planner image.
+      dgdrRuntimeImageSource: nvcr.io/nvidia/ai-dynamo/dynamo-planner-nightly:20261130-9f1f082
       image:
         repository: nvcr.io/nvidia/ai-dynamo/kubernetes-operator-nightly
         tag: 20261130-9f1f082

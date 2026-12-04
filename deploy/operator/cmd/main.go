@@ -158,6 +158,7 @@ func main() {
 	var operatorImage string
 	var operatorImagePullPolicy string
 	var dgdrDefaultImage string
+	var dgdrRuntimeImageSource string
 	flag.StringVar(&configFile, "config", "", "Path to operator configuration file (required)")
 	flag.StringVar(&operatorVersion, "operator-version", "unknown",
 		"Version of the operator (used in lease holder identity)")
@@ -175,6 +176,13 @@ func main() {
 		"",
 		"Planner image used by v1beta2 Runs and as the v1beta1 spec.image default; "+
 			"empty derives dynamo-planner:<operator-version>",
+	)
+	flag.StringVar(
+		&dgdrRuntimeImageSource,
+		"dgdr-runtime-image-source",
+		"",
+		"Published Dynamo image from which v1beta2 Runs derive backend runtime images; "+
+			"empty uses the Run Planner image",
 	)
 	opts := zap.Options{
 		Development: true,
@@ -509,7 +517,7 @@ func main() {
 	if err := registerControllers(
 		mgr, operatorCfg, runtimeConfig,
 		dockerSecretRetriever, sshKeyManager,
-		operatorImage, pullPolicy, plannerImage, dynamoVersion,
+		operatorImage, pullPolicy, plannerImage, dgdrRuntimeImageSource, dynamoVersion,
 	); err != nil {
 		setupLog.Error(err, "failed to register controllers")
 		os.Exit(1)
@@ -560,6 +568,7 @@ func registerControllers(
 	operatorImage string,
 	operatorPullPolicy corev1.PullPolicy,
 	plannerImage string,
+	dgdrRuntimeImageSource string,
 	dynamoVersion string,
 ) error {
 	if operatorCfg.Namespace.Restricted == "" {
@@ -632,6 +641,7 @@ func registerControllers(
 		SetupOptions:            setupOptions,
 		DockerSecretRetriever:   dockerSecretRetriever,
 		PlannerImage:            plannerImage,
+		RuntimeImageSource:      dgdrRuntimeImageSource,
 		DynamoVersion:           dynamoVersion,
 		OperatorImage:           operatorImage,
 		OperatorImagePullPolicy: operatorPullPolicy,
