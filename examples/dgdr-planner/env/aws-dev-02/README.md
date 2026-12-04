@@ -1,0 +1,27 @@
+# DGDR environment: dynamo-aws-dev-02 (H100, EFA)
+
+Runs a v1beta2 DGDR platform in a vcluster (`dgdr-aws`) inside one host namespace, so the host's own
+operator (1.5.0-rc.9, DGDR up to v1beta1) and CRDs are never touched.
+
+| File | Purpose |
+|---|---|
+| `vcluster-values.yaml` | vcluster 0.38.0; syncs PVs so one static PV can reach the shared model cache |
+| `model-cache.yaml` | Static read-only PV + PVC `dgdr/model-cache` on the host's shared FSx (`hub/models--Qwen--Qwen3-32B`) |
+| `platform-values.yaml` | This fork's platform chart; no etcd, NATS, Grove or KAI |
+| `Dockerfile.operator`, `Dockerfile.planner`, `build-images.sh` | Thin images: fork code on top of the `20261130-9f1f082` nightlies, pushed to `ghcr.io/athreesh` |
+| `install.sh`, `teardown.sh` | Idempotent setup and full removal |
+| `search-aws.yaml` | The `search.yaml` Request with `sku: h100_sxm`, in namespace `dgdr` |
+
+```bash
+TAG=$(./build-images.sh | ...)   # or leave TAG unset for nightly images
+TAG=fork-<sha> ./install.sh
+KUBECONFIG=/tmp/vc-aws.kubeconfig kubectl apply -f search-aws.yaml
+```
+
+The trace goes on PVC `dgdr/my-traces`. Uploads through the vcluster port-forward break on long
+streams; create a ConfigMap from the file (`kubectl create`, not `apply`: the last-applied
+annotation exceeds 256 KiB) and copy it into the PVC with a one-shot pod.
+
+Cluster-scoped objects on the host, all removed by `teardown.sh`: one PV
+(`vcluster-dgdr-aws-model-cache-...`, reclaim Retain, FSx data untouched) and the vcluster's
+ClusterRole/ClusterRoleBinding `vc-dgdr-aws-v-amaddipoti-dgdr-tryout`.

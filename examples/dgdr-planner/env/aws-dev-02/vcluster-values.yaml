@@ -1,0 +1,25 @@
+# vcluster "dgdr-aws" in host namespace amaddipoti-dgdr-tryout on dynamo-aws-dev-02 (chart loft/vcluster 0.38.0).
+# Runs a nightly Dynamo platform (v1beta2 DGDR) without touching the host's operator or CRDs.
+controlPlane:
+  distro:
+    k8s:
+      enabled: true
+  statefulSet:
+    image:
+      repository: loft-sh/vcluster-oss
+    persistence:
+      volumeClaim:
+        enabled: true
+        retentionPolicy: Delete
+        size: 5Gi
+    resources:
+      limits: {cpu: "2", memory: 4Gi, ephemeral-storage: 10Gi}
+      requests: {cpu: 500m, memory: 1Gi, ephemeral-storage: 1Gi}
+sync:
+  toHost:
+    # One static PV (model-cache.yaml) points at the host's shared FSx model cache; the chart adds
+    # the ClusterRole needed to sync it. Nothing else cluster-scoped is synced.
+    persistentVolumes:
+      enabled: true
+telemetry:
+  enabled: false

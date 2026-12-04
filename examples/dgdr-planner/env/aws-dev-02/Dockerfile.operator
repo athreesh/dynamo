@@ -1,0 +1,17 @@
+# Thin operator image: the fork's Go binaries and CRDs on top of the nightly operator image.
+# Build context: deploy/operator
+ARG NIGHTLY=nvcr.io/nvidia/ai-dynamo/kubernetes-operator-nightly:20261130-9f1f082
+ARG GO_IMAGE=golang:1.27
+FROM ${GO_IMAGE} AS builder
+WORKDIR /workspace
+COPY go.mod go.sum ./
+RUN --mount=type=cache,target=/go/pkg/mod go mod download
+COPY . .
+RUN --mount=type=cache,target=/go/pkg/mod --mount=type=cache,target=/root/.cache/go-build \
+    CGO_ENABLED=0 go build -o manager ./cmd/main.go && \
+    CGO_ENABLED=0 go build -o crd-apply ./cmd/crd-apply/main.go && \
+    CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o dgdr-run-publisher ./cmd/dgdr-run-publisher && \
+    CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o dgd-apply-overrides ./cmd/dgd-apply-overrides
+FROM ${NIGHTLY}
+COPY --from=builder /workspace/manager /workspace/crd-apply /workspace/dgdr-run-publisher /workspace/dgd-apply-overrides /
+COPY --from=builder /workspace/config/crd/bases/ /opt/dynamo-operator/crds/

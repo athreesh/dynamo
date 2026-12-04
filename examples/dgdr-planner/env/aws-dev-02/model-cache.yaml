@@ -1,0 +1,33 @@
+# Apply inside the vcluster. Binds the host's existing shared FSx model cache (read-only, reclaim Retain:
+# deleting these objects never touches the data). Values from the host PV shared-model-cache-amaddipoti-dgdr-tryout.
+apiVersion: v1
+kind: PersistentVolume
+metadata:
+  name: dgdr-aws-model-cache
+spec:
+  capacity: {storage: 26400Gi}
+  accessModes: [ReadOnlyMany]
+  persistentVolumeReclaimPolicy: Retain
+  storageClassName: ""
+  mountOptions: [flock]
+  csi:
+    driver: fsx.csi.aws.com
+    volumeHandle: fs-0385974854bdfc6c9
+    readOnly: true
+    volumeAttributes:
+      dnsname: fs-0385974854bdfc6c9.fsx.us-east-1.amazonaws.com
+      mountname: slsp3amv
+  claimRef: {namespace: dgdr, name: model-cache}
+---
+apiVersion: v1
+kind: Namespace
+metadata: {name: dgdr}
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata: {name: model-cache, namespace: dgdr}
+spec:
+  accessModes: [ReadOnlyMany]
+  storageClassName: ""
+  volumeName: dgdr-aws-model-cache
+  resources: {requests: {storage: 26400Gi}}

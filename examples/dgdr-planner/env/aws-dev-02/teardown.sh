@@ -1,0 +1,13 @@
+#!/usr/bin/env bash
+# Remove everything install.sh created. The shared FSx data is never touched (PV reclaim Retain).
+set -uo pipefail
+CONTEXT=${CONTEXT:-nv-prd-dgxc.teleport.sh-dynamo-aws-dev-02}; NS=${NS:-amaddipoti-dgdr-tryout}
+VCKUBE=${VCKUBE:-/tmp/vc-aws.kubeconfig}
+KUBECONFIG=$VCKUBE kubectl delete dgdr,dgd --all -A --wait=true --timeout=5m 2>/dev/null
+KUBECONFIG=$VCKUBE kubectl -n dgdr delete pvc model-cache --wait=true --timeout=2m 2>/dev/null
+KUBECONFIG=$VCKUBE kubectl delete pv dgdr-aws-model-cache --wait=true --timeout=2m 2>/dev/null
+helm uninstall dgdr-aws -n "$NS" --kube-context "$CONTEXT" --wait
+tmux kill-session -t vcaws 2>/dev/null
+# Synced static PVs on the host are Retain: remove the host PV object (FSx data untouched).
+kubectl --context "$CONTEXT" get pv -o name | grep 'vcluster-dgdr-aws-model-cache' | xargs -r kubectl --context "$CONTEXT" delete
+kubectl --context "$CONTEXT" get clusterrole,clusterrolebinding -o name | grep 'vc-dgdr-aws-v-' || echo "vcluster cluster RBAC removed"

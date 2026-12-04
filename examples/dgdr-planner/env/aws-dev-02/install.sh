@@ -1,0 +1,33 @@
+#!/usr/bin/env bash
+# Install (or upgrade) the DGDR environment on dynamo-aws-dev-02. Idempotent.
+#   CONTEXT  host kube context (default nv-prd-dgxc.teleport.sh-dynamo-aws-dev-02)
+#   NS       host namespace     (default amaddipoti-dgdr-tryout)
+#   TAG      fork image tag from build-images.sh (unset: nightly images)
+set -euo pipefail
+HERE=$(cd "$(dirname "$0")" && pwd); REPO=$(git -C "$HERE" rev-parse --show-toplevel)
+CONTEXT=${CONTEXT:-nv-prd-dgxc.teleport.sh-dynamo-aws-dev-02}; NS=${NS:-amaddipoti-dgdr-tryout}
+VCKUBE=${VCKUBE:-/tmp/vc-aws.kubeconfig}; PORT=${PORT:-8444}; REG=${REG:-ghcr.io/athreesh}
+
+helm repo add loft https://charts.loft.sh >/dev/null 2>&1 || true
+helm upgrade --install dgdr-aws loft/vcluster --version 0.38.0 -n "$NS" --kube-context "$CONTEXT" \
+  -f "$HERE/vcluster-values.yaml" --wait --timeout 10m
+
+# Reach the vcluster API through a restarting port-forward (tmux session vcaws).
+tmux has-session -t vcaws 2>/dev/null || tmux new-session -d -s vcaws \
+  "while true; do kubectl --context $CONTEXT -n $NS port-forward svc/dgdr-aws $PORT:443; sleep 2; done"
+kubectl --context "$CONTEXT" -n "$NS" get secret vc-dgdr-aws -o jsonpath='{.data.config}' | base64 -d \
+  | sed "s#server: https://[^ ]*#server: https://127.0.0.1:$PORT#" > "$VCKUBE"; chmod 600 "$VCKUBE"
+export KUBECONFIG=$VCKUBE
+until kubectl get ns >/dev/null 2>&1; do sleep 2; done
+
+kubectl apply -f "$HERE/model-cache.yaml"
+helm dependency build "$REPO/deploy/helm/charts/platform" >/dev/null
+set_images=()
+if [ -n "${TAG:-}" ]; then
+  set_images=(--set "dynamo-operator.controllerManager.manager.image.repository=$REG/dynamo-operator"
+              --set "dynamo-operator.controllerManager.manager.image.tag=$TAG"
+              --set "dynamo-operator.controllerManager.manager.dgdrDefaultImage=$REG/dynamo-planner:$TAG")
+fi
+helm upgrade --install dgdr-platform "$REPO/deploy/helm/charts/platform" -n dynamo-system --create-namespace \
+  -f "$HERE/platform-values.yaml" "${set_images[@]}" --wait --timeout 10m
+kubectl -n dynamo-system get deploy -o jsonpath='{range .items[*]}{.metadata.name} {.spec.template.spec.containers[0].image}{"\n"}{end}'

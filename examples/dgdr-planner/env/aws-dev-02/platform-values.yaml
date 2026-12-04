@@ -1,0 +1,17 @@
+# Dynamo platform inside vcluster dgdr-aws (chart: deploy/helm/charts/platform from this fork).
+# install.sh sets the operator and DGDR images to the fork-built thin images (--set), falling back to nightly.
+dynamo-operator:
+  controllerManager:
+    manager:
+      dgdrDefaultImage: nvcr.io/nvidia/ai-dynamo/dynamo-planner-nightly:20261130-9f1f082
+      image:
+        repository: nvcr.io/nvidia/ai-dynamo/kubernetes-operator-nightly
+        tag: 20261130-9f1f082
+      resources:
+        limits: {cpu: "1", memory: 2Gi}
+        requests: {cpu: 250m, memory: 512Mi}
+global:
+  etcd: {install: false}
+  nats: {install: false}
+  grove: {enabled: false, install: false}
+  kai-scheduler: {enabled: false, install: false}
