@@ -3,6 +3,8 @@
 # Build context: components/src/dynamo
 ARG NIGHTLY=nvcr.io/nvidia/ai-dynamo/dynamo-planner-nightly:20261130-9f1f082
 FROM ${NIGHTLY}
+# Links the ghcr package to the public fork so it is published public.
+LABEL org.opencontainers.image.source="https://github.com/athreesh/dynamo"
 COPY planner /workspace/components/src/dynamo/planner
 COPY profiler /workspace/components/src/dynamo/profiler
 COPY aisimulate /opt/dynamo/venv/lib/python3.13/site-packages/dynamo/aisimulate

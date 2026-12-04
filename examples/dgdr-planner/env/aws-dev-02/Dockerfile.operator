@@ -13,5 +13,7 @@ RUN --mount=type=cache,target=/go/pkg/mod --mount=type=cache,target=/root/.cache
     CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o dgdr-run-publisher ./cmd/dgdr-run-publisher && \
     CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o dgd-apply-overrides ./cmd/dgd-apply-overrides
 FROM ${NIGHTLY}
+# Links the ghcr package to the public fork so it is published public.
+LABEL org.opencontainers.image.source="https://github.com/athreesh/dynamo"
 COPY --from=builder /workspace/manager /workspace/crd-apply /workspace/dgdr-run-publisher /workspace/dgd-apply-overrides /
 COPY --from=builder /workspace/config/crd/bases/ /opt/dynamo-operator/crds/
