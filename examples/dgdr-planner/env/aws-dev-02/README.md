@@ -10,6 +10,7 @@ operator (1.5.0-rc.9, DGDR up to v1beta1) and CRDs are never touched.
 | `platform-values.yaml` | This fork's platform chart; no etcd, NATS, Grove or KAI |
 | `Dockerfile.operator`, `Dockerfile.planner`, `build-images.sh` | Thin images: fork code on top of the `20261130-9f1f082` nightlies, pushed to `ghcr.io/athreesh` |
 | `install.sh`, `teardown.sh` | Idempotent setup and full removal |
+| `docker-credential-gh-token` | Docker credential helper for ghcr.io that reads `gh auth token` per request and stores nothing (used by build-images.sh) |
 | `check-images.sh` | GPU-free: operator flags and derived vLLM worker image for the install values, nightly or `TAG` (run by install.sh) |
 | `search-aws.yaml` | The `search.yaml` Request with `sku: h100_sxm`, in namespace `dgdr` |
 
