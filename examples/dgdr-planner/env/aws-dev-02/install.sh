@@ -17,7 +17,7 @@ helm upgrade --install dgdr-aws loft/vcluster --version 0.38.0 -n "$NS" --kube-c
   -f "$HERE/vcluster-values.yaml" --wait --timeout 10m
 
 # Reach the vcluster API through a restarting port-forward (tmux session vcaws).
-tmux has-session -t vcaws 2>/dev/null || tmux new-session -d -s vcaws \
+tmux has-session -t vcaws 2>/dev/null || tmux new-session -d -s vcaws -e "KUBECONFIG=$HOST_KUBECONFIG" \
   "while true; do kubectl --context $CONTEXT -n $NS port-forward svc/dgdr-aws $PORT:443; sleep 2; done"
 # Kubeconfig without the client key: server, public CA, and vc-credential.sh as an exec plugin that reads
 # the cert/key from the host Secret per call. Created 0600 from the start.
