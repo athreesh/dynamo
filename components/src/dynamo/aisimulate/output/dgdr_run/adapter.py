@@ -246,6 +246,8 @@ class DGDRRunOutputConfig(BaseModel):
     # the historical fixed-image behavior unless they opt into per-candidate derivation.
     derive_runtime_images: bool = False
     runtime_version_override: str | None = None
+    # Platform cluster profile (operator-owned); merged into every Candidate DGD.
+    cluster_profile: dict[str, Any] | None = None
     # Standalone callers can continue supplying the node width directly; when both are
     # present, the explicit value wins without consulting the candidate's system spec.
     num_gpus_per_node: int | None = Field(default=None, gt=0)
@@ -336,6 +338,7 @@ class DGDRRunOutputConfig(BaseModel):
             runtime_version_override=self.runtime_version_override,
             namespace=self.namespace,
             num_gpus_per_node=num_gpus_per_node,
+            cluster_profile=self.cluster_profile,
         )
 
     def validate_generation_options(self, backend: str) -> None:
@@ -346,6 +349,12 @@ class DGDRRunOutputConfig(BaseModel):
             self.num_gpus_per_node if self.num_gpus_per_node is not None else 1
         )
         self._generation_options(backend, num_gpus_per_node)
+        if self.cluster_profile is not None:
+            from dynamo.aisimulate.output.dgd.cluster_profile import (
+                validate_cluster_profile,
+            )
+
+            validate_cluster_profile(self.cluster_profile)
 
     def generation_options(
         self,

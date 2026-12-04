@@ -65,6 +65,8 @@ class DGDGenerationOptions:
     num_gpus_per_node: int
     runtime_version_override: str | None = None
     namespace: str | None = None
+    # Platform-owned cluster settings merged into every rendered DGD (cluster_profile.py).
+    cluster_profile: dict[str, Any] | None = None
 
     def __post_init__(self) -> None:
         if not self.runtime_image.strip():
@@ -484,6 +486,20 @@ def patch_dgd_manifest(
     _apply_context_length(dgd, candidate)
     _drop_dense_capture_sizes(dgd, candidate)
     _make_hf_token_optional(dgd)
+    if options.cluster_profile:
+        from dynamo.aisimulate.output.dgd.cluster_profile import (
+            ClusterProfileError,
+            apply_cluster_profile,
+        )
+
+        try:
+            apply_cluster_profile(
+                dgd, options.cluster_profile, candidate.config.get("backend")
+            )
+        except ClusterProfileError as exc:
+            raise CandidateMaterializationError(
+                f"cannot apply cluster profile: {exc}"
+            ) from exc
 
     documents[dgd_index] = dgd
     metadata = dgd.setdefault("metadata", {})

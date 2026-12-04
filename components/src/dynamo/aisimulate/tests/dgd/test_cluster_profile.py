@@ -1,0 +1,205 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+import copy
+import json
+from types import SimpleNamespace
+
+import pytest
+import yaml
+
+from dynamo.aisimulate.output.dgd.cluster_profile import apply_cluster_profile
+from dynamo.aisimulate.output.dgd.renderers import base as base_module
+from dynamo.aisimulate.output.dgd.renderers.base import (
+    CandidateMaterializationError,
+    DGDGenerationOptions,
+)
+
+pytestmark = [pytest.mark.pre_merge, pytest.mark.unit, pytest.mark.gpu_0]
+
+# Shape of examples/dgdr-planner/env/aws-dev-02/cluster-profile.yaml.
+_PROFILE = {
+    "all": {
+        "env": [{"name": "HF_HOME", "value": "/cache"}],
+        "volumes": [
+            {
+                "name": "model-cache",
+                "persistentVolumeClaim": {"claimName": "model-cache"},
+            }
+        ],
+        "volumeMounts": [{"name": "model-cache", "mountPath": "/cache"}],
+        "tolerations": [
+            {"key": "nvidia.com/gpu", "operator": "Exists", "effect": "NoSchedule"}
+        ],
+    },
+    "workers": {
+        "env": [{"name": "FI_PROVIDER", "value": "efa"}],
+        "resourcesPerGpu": {
+            "limits": {"vpc.amazonaws.com/efa": "4", "cpu": "6", "memory": "50Gi"},
+            "requests": {"vpc.amazonaws.com/efa": "4"},
+        },
+        "securityContext": {"capabilities": {"add": ["IPC_LOCK", "SYS_RESOURCE"]}},
+        "volumes": [
+            {"name": "shm", "emptyDir": {"medium": "Memory", "sizeLimit": "16Gi"}}
+        ],
+        "volumeMounts": [{"name": "shm", "mountPath": "/dev/shm"}],
+    },
+    "vllm": {"kvConnectorExtraConfig": {"backends": ["LIBFABRIC"]}},
+}
+
+
+def _worker(name: str, role: str, gpus: int, **container) -> dict:
+    main = {
+        "name": "main",
+        "args": [
+            "--kv-transfer-config",
+            json.dumps({"kv_connector": "NixlConnector", "kv_role": role}),
+        ],
+        "resources": {
+            "limits": {"nvidia.com/gpu": str(gpus)},
+            "requests": {"nvidia.com/gpu": str(gpus)},
+        },
+    }
+    main.update(container)
+    return {
+        "name": name,
+        "type": name,
+        "podTemplate": {"spec": {"containers": [main]}},
+    }
+
+
+def _dgd(prefill_gpus: int = 4, **decode_container) -> dict:
+    return {
+        "apiVersion": "nvidia.com/v1beta1",
+        "kind": "DynamoGraphDeployment",
+        "metadata": {"name": "generated"},
+        "spec": {
+            "components": [
+                {
+                    "name": "Frontend",
+                    "type": "frontend",
+                    "podTemplate": {"spec": {"containers": [{"name": "main"}]}},
+                },
+                _worker("prefill", "kv_producer", prefill_gpus),
+                _worker("decode", "kv_consumer", 4, **decode_container),
+            ]
+        },
+    }
+
+
+def _components(dgd: dict) -> dict:
+    return {c["name"]: c for c in dgd["spec"]["components"]}
+
+
+def _main(component: dict) -> dict:
+    return component["podTemplate"]["spec"]["containers"][0]
+
+
+def test_profile_adds_fabric_cache_and_shm_to_workers() -> None:
+    dgd = _dgd()
+    apply_cluster_profile(dgd, _PROFILE, "vllm")
+
+    decode = _components(dgd)["decode"]
+    main = _main(decode)
+    assert main["resources"]["limits"] == {
+        "nvidia.com/gpu": "4",
+        "vpc.amazonaws.com/efa": "16",
+        "cpu": "24",
+        "memory": "200Gi",
+    }
+    assert main["resources"]["requests"]["vpc.amazonaws.com/efa"] == "16"
+    assert {e["name"] for e in main["env"]} == {"HF_HOME", "FI_PROVIDER"}
+    assert main["securityContext"]["capabilities"]["add"] == [
+        "IPC_LOCK",
+        "SYS_RESOURCE",
+    ]
+    assert [m["mountPath"] for m in main["volumeMounts"]] == ["/cache", "/dev/shm"]
+    assert [v["name"] for v in decode["podTemplate"]["spec"]["volumes"]] == [
+        "model-cache",
+        "shm",
+    ]
+    kv = json.loads(main["args"][main["args"].index("--kv-transfer-config") + 1])
+    assert kv == {
+        "kv_connector": "NixlConnector",
+        "kv_role": "kv_consumer",
+        "kv_connector_extra_config": {"backends": ["LIBFABRIC"]},
+    }
+
+
+def test_frontend_gets_only_the_all_section() -> None:
+    dgd = _dgd()
+    apply_cluster_profile(dgd, _PROFILE, "vllm")
+
+    frontend = _components(dgd)["Frontend"]
+    main = _main(frontend)
+    assert [e["name"] for e in main["env"]] == ["HF_HOME"]
+    assert "resources" not in main and "securityContext" not in main
+    assert (
+        frontend["podTemplate"]["spec"]["tolerations"] == _PROFILE["all"]["tolerations"]
+    )
+
+
+def test_per_gpu_resources_scale_with_tensor_parallelism() -> None:
+    dgd = _dgd(prefill_gpus=2)
+    apply_cluster_profile(dgd, _PROFILE, "vllm")
+
+    limits = _main(_components(dgd)["prefill"])["resources"]["limits"]
+    assert limits["vpc.amazonaws.com/efa"] == "8"
+    assert limits["memory"] == "100Gi"
+
+
+def test_candidate_values_win_over_the_profile() -> None:
+    dgd = _dgd(env=[{"name": "HF_HOME", "value": "/models"}])
+    _main(_components(dgd)["decode"])["resources"]["limits"]["cpu"] = "32"
+    apply_cluster_profile(dgd, _PROFILE, "vllm")
+
+    main = _main(_components(dgd)["decode"])
+    assert {e["name"]: e["value"] for e in main["env"]}["HF_HOME"] == "/models"
+    assert main["resources"]["limits"]["cpu"] == "32"
+    assert main["resources"]["limits"]["nvidia.com/gpu"] == "4"
+
+
+def test_applying_twice_changes_nothing() -> None:
+    once = _dgd()
+    apply_cluster_profile(once, _PROFILE, "vllm")
+    twice = copy.deepcopy(once)
+    apply_cluster_profile(twice, _PROFILE, "vllm")
+
+    assert twice == once
+
+
+def test_kv_transport_is_vllm_only() -> None:
+    dgd = _dgd()
+    apply_cluster_profile(dgd, _PROFILE, "sglang")
+
+    args = _main(_components(dgd)["decode"])["args"]
+    assert "kv_connector_extra_config" not in args[1]
+
+
+def test_patch_manifest_applies_profile_and_rejects_bad_ones(monkeypatch) -> None:
+    monkeypatch.setattr(base_module, "_materialize_dgd", lambda dgd, **_kwargs: dgd)
+    candidate = SimpleNamespace(config={"backend": "vllm", "backend_version": "0.20.1"})
+
+    def render(profile):
+        options = DGDGenerationOptions(
+            runtime_image="nvcr.io/nvidia/ai-dynamo/vllm-runtime:1.5.0",
+            num_gpus_per_node=8,
+            cluster_profile=profile,
+        )
+        return yaml.safe_load(
+            base_module.patch_dgd_manifest(
+                yaml.safe_dump(_dgd()), candidate, options, dgd_name="sweeper-dgd"
+            )
+        )
+
+    rendered = render(_PROFILE)
+    assert (
+        _main(_components(rendered)["decode"])["resources"]["limits"][
+            "vpc.amazonaws.com/efa"
+        ]
+        == "16"
+    )
+    with pytest.raises(CandidateMaterializationError, match="unknown cluster profile"):
+        render({"fabric": {}})
+    with pytest.raises(CandidateMaterializationError, match="resourcesPerGpu value"):
+        render({"workers": {"resourcesPerGpu": {"limits": {"memory": "1.5Gi"}}}})
