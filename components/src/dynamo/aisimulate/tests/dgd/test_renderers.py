@@ -509,6 +509,61 @@ spec:
     assert args[args.index("--max-model-len") + 1] == "8192"
 
 
+_DENSE_CAPTURE_MANIFEST = """
+apiVersion: nvidia.com/v1beta1
+kind: DynamoGraphDeployment
+metadata:
+  name: generated
+spec:
+  components:
+  - name: Frontend
+    type: frontend
+    podTemplate:
+      spec:
+        containers:
+        - name: main
+          args: [-m, dynamo.frontend]
+  - name: decode
+    type: decode
+    podTemplate:
+      spec:
+        containers:
+        - name: main
+          args: [--tensor-parallel-size, "4", --cudagraph-capture-sizes, {sizes}, --max-num-seqs, "512"]
+"""
+
+
+def _patched_worker_args(monkeypatch, sizes: str, backend: str = "vllm") -> list[str]:
+    _stub_dgd_finalization(monkeypatch)
+    patched = base_module.patch_dgd_manifest(
+        _DENSE_CAPTURE_MANIFEST.format(sizes=sizes),
+        _candidate(backend=backend),
+        _options(),
+        dgd_name="sweeper-dgd",
+    )
+    return yaml.safe_load(patched)["spec"]["components"][1]["podTemplate"]["spec"][
+        "containers"
+    ][0]["args"]
+
+
+def test_patch_manifest_drops_dense_vllm_capture_sizes(monkeypatch) -> None:
+    dense = ", ".join(f'"{size}"' for size in range(1, 513))
+    args = _patched_worker_args(monkeypatch, dense)
+    assert "--cudagraph-capture-sizes" not in args
+    assert args == ["--tensor-parallel-size", "4", "--max-num-seqs", "512"]
+
+
+def test_patch_manifest_keeps_explicit_sparse_capture_sizes(monkeypatch) -> None:
+    args = _patched_worker_args(monkeypatch, '"1", "2", "4", "8"')
+    start = args.index("--cudagraph-capture-sizes") + 1
+    assert args[start : start + 4] == ["1", "2", "4", "8"]
+
+
+def test_patch_manifest_leaves_other_backends_capture_sizes(monkeypatch) -> None:
+    args = _patched_worker_args(monkeypatch, '"1", "2", "3"', backend="sglang")
+    assert "--cudagraph-capture-sizes" in args
+
+
 @pytest.mark.parametrize(
     ("field", "value", "message"),
     [

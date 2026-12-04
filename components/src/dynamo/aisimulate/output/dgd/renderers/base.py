@@ -256,6 +256,46 @@ def _apply_context_length(dgd: dict[str, Any], candidate: CandidateLike) -> None
         )
 
 
+_CAPTURE_SIZES_ARG = "--cudagraph-capture-sizes"
+
+
+def _drop_dense_capture_sizes(dgd: dict[str, Any], candidate: CandidateLike) -> None:
+    """Let vLLM choose CUDA graph capture sizes when the Candidate lists every size 1..N.
+
+    AISim's benchmark rule emits ``--cudagraph-capture-sizes 1 2 ... max_num_seqs``. The engine
+    does not need that list to run the evaluated configuration, and on real GPUs it fails at
+    TP4 (custom all-reduce "Rank data buffer is overflowed" while capturing 512 graphs).
+    vLLM's own default captures a sparse ladder up to the same maximum. An explicit list that
+    is not exactly 1..N is kept.
+    """
+    if candidate.config.get("backend") != "vllm":
+        return
+    from dynamo.profiler.utils.config import break_arguments, get_main_container_dict
+
+    for component in dgd.get("spec", {}).get("components", []):
+        if not isinstance(component, dict) or component.get("type") not in {
+            "worker",
+            "prefill",
+            "decode",
+        }:
+            continue
+        container = get_main_container_dict(component)
+        if container is None or not container.get("args"):
+            continue
+        args = break_arguments(container["args"])
+        if _CAPTURE_SIZES_ARG not in args:
+            continue
+        start = args.index(_CAPTURE_SIZES_ARG) + 1
+        end = start
+        while end < len(args) and not str(args[end]).startswith("-"):
+            end += 1
+        values = [str(value) for value in args[start:end]]
+        if len(values) == 1:
+            values = values[0].replace(",", " ").split()
+        if values and values == [str(size) for size in range(1, len(values) + 1)]:
+            container["args"] = args[: start - 1] + args[end:]
+
+
 def patch_dgd_manifest(
     rendered: str,
     candidate: CandidateLike,
@@ -307,6 +347,7 @@ def patch_dgd_manifest(
 
     _apply_router_config(dgd, candidate)
     _apply_context_length(dgd, candidate)
+    _drop_dense_capture_sizes(dgd, candidate)
 
     documents[dgd_index] = dgd
     metadata = dgd.setdefault("metadata", {})
