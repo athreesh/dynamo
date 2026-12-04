@@ -6,6 +6,8 @@
 set -euo pipefail
 HERE=$(cd "$(dirname "$0")" && pwd); REPO=$(git -C "$HERE" rev-parse --show-toplevel)
 CONTEXT=${CONTEXT:-nv-prd-dgxc.teleport.sh-dynamo-aws-dev-02}; NS=${NS:-amaddipoti-dgdr-tryout}
+# Fork operator only: worker images derive from this published nightly (the nightly operator lacks the flag).
+NIGHTLY_PLANNER=${NIGHTLY_PLANNER:-nvcr.io/nvidia/ai-dynamo/dynamo-planner-nightly:20261130-9f1f082}
 VCKUBE=${VCKUBE:-/tmp/vc-aws.kubeconfig}; PORT=${PORT:-8444}; REG=${REG:-ghcr.io/athreesh}
 
 helm repo add loft https://charts.loft.sh >/dev/null 2>&1 || true
@@ -28,7 +30,8 @@ set_images=()
 if [ -n "${TAG:-}" ]; then
   set_images=(--set "dynamo-operator.controllerManager.manager.image.repository=$REG/dynamo-operator"
               --set "dynamo-operator.controllerManager.manager.image.tag=$TAG"
-              --set "dynamo-operator.controllerManager.manager.dgdrDefaultImage=$REG/dynamo-planner:$TAG")
+              --set "dynamo-operator.controllerManager.manager.dgdrDefaultImage=$REG/dynamo-planner:$TAG"
+              --set "dynamo-operator.controllerManager.manager.dgdrRuntimeImageSource=$NIGHTLY_PLANNER")
 fi
 helm upgrade --install dgdr-platform "$REPO/deploy/helm/charts/platform" -n dynamo-system --create-namespace \
   -f "$HERE/platform-values.yaml" "${set_images[@]}" --wait --timeout 10m
