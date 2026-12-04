@@ -118,7 +118,10 @@ type DynamoGraphDeploymentRunV1beta2Reconciler struct {
 	// RuntimeImageSource, when set, replaces PlannerImage as the published image
 	// from which backend runtime images are derived (e.g. a custom Planner build
 	// whose sibling runtime images are not published).
-	RuntimeImageSource      string
+	RuntimeImageSource string
+	// ClusterProfile is merged by the renderer into every Candidate DGD of every Run
+	// (dgdr_run.cluster_profile); nil leaves Candidates unchanged.
+	ClusterProfile          map[string]any
 	DynamoVersion           string
 	OperatorImage           string
 	OperatorImagePullPolicy corev1.PullPolicy
@@ -956,6 +959,14 @@ func (r *DynamoGraphDeploymentRunV1beta2Reconciler) reconcileInput(
 	input, err := dgdrRunInput(run, execution.RuntimeImageSource, execution.DynamoVersion)
 	if err != nil {
 		return dgdrRunExecution{}, &dgdrRunPermanentExecutionError{cause: err}
+	}
+	if r.ClusterProfile != nil {
+		// Operator-owned like runtime_image: set after user overrides, frozen with the execution.
+		output, ok := input["dgdr_run"].(map[string]any)
+		if !ok {
+			return dgdrRunExecution{}, &dgdrRunPermanentExecutionError{cause: errors.New("AISimulate input has no dgdr_run section")}
+		}
+		output["cluster_profile"] = r.ClusterProfile
 	}
 	contents, err := aisimulate.MarshalInput(input)
 	if err != nil {

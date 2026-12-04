@@ -1460,6 +1460,36 @@ func TestV1beta2RunControllerDerivesRuntimeImagesFromConfiguredSource(t *testing
 	}
 }
 
+func TestV1beta2RunControllerFreezesClusterProfileIntoRunInput(t *testing.T) {
+	f := newDGDRRunFixture(t, dgdrRunForTest(t, map[string]any{}))
+	f.reconciler.ClusterProfile = map[string]any{
+		"workers": map[string]any{"resourcesPerGpu": map[string]any{"limits": map[string]any{"vpc.amazonaws.com/efa": "4"}}},
+	}
+
+	f.reconcile()
+
+	input := dgdrRunInputFromConfigMap(t, f.client, f.job())
+	profile, ok := input["dgdr_run"].(map[string]any)["cluster_profile"].(map[string]any)
+	if !ok {
+		t.Fatalf("dgdr_run.cluster_profile missing from Run input: %v", input["dgdr_run"])
+	}
+	limits := profile["workers"].(map[string]any)["resourcesPerGpu"].(map[string]any)["limits"].(map[string]any)
+	if limits["vpc.amazonaws.com/efa"] != "4" {
+		t.Fatalf("cluster profile = %v, want the configured EFA per GPU", profile)
+	}
+}
+
+func TestV1beta2RunControllerOmitsClusterProfileByDefault(t *testing.T) {
+	f := newDGDRRunFixture(t, dgdrRunForTest(t, map[string]any{}))
+
+	f.reconcile()
+
+	input := dgdrRunInputFromConfigMap(t, f.client, f.job())
+	if _, ok := input["dgdr_run"].(map[string]any)["cluster_profile"]; ok {
+		t.Fatalf("dgdr_run.cluster_profile set without a configured profile")
+	}
+}
+
 func assertDGDRRunJobIsolation(
 	t *testing.T,
 	job *batchv1.Job,

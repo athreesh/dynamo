@@ -51,12 +51,15 @@ kubectl apply -f "$HERE/model-cache.yaml"
 # update (not build): rebuilds the local operator subchart so fork chart changes are installed.
 helm dependency update --skip-refresh "$REPO/deploy/helm/charts/platform" >/dev/null
 "$HERE/check-images.sh"
+# Cluster profile (fork operator only): merged into every Candidate the Runs emit.
+profile_json() { python3 -c 'import json, sys, yaml; print(json.dumps(yaml.safe_load(open(sys.argv[1]))))' "$HERE/cluster-profile.yaml"; }
 set_images=()
 if [ -n "${TAG:-}" ]; then
   set_images=(--set "dynamo-operator.controllerManager.manager.image.repository=$REG/dynamo-operator"
               --set "dynamo-operator.controllerManager.manager.image.tag=$TAG"
               --set "dynamo-operator.controllerManager.manager.dgdrDefaultImage=$REG/dynamo-planner:$TAG"
-              --set "dynamo-operator.controllerManager.manager.dgdrRuntimeImageSource=$NIGHTLY_PLANNER")
+              --set "dynamo-operator.controllerManager.manager.dgdrRuntimeImageSource=$NIGHTLY_PLANNER"
+              --set-json "dynamo-operator.controllerManager.manager.dgdrClusterProfile=$(profile_json)")
 fi
 helm upgrade --install dgdr-platform "$REPO/deploy/helm/charts/platform" -n dynamo-system --create-namespace \
   -f "$HERE/platform-values.yaml" "${set_images[@]}" --wait --timeout 10m

@@ -22,6 +22,7 @@ package main
 import (
 	"context"
 	"crypto/tls"
+	"encoding/json"
 	"flag"
 	"fmt"
 	"os"
@@ -159,6 +160,7 @@ func main() {
 	var operatorImagePullPolicy string
 	var dgdrDefaultImage string
 	var dgdrRuntimeImageSource string
+	var dgdrClusterProfileJSON string
 	flag.StringVar(&configFile, "config", "", "Path to operator configuration file (required)")
 	flag.StringVar(&operatorVersion, "operator-version", "unknown",
 		"Version of the operator (used in lease holder identity)")
@@ -183,6 +185,12 @@ func main() {
 		"",
 		"Published Dynamo image from which v1beta2 Runs derive backend runtime images; "+
 			"empty uses the Run Planner image",
+	)
+	flag.StringVar(
+		&dgdrClusterProfileJSON,
+		"dgdr-cluster-profile",
+		"",
+		"JSON cluster profile merged into every Candidate DGD of v1beta2 Runs (fabric, model cache, shm, tolerations)",
 	)
 	opts := zap.Options{
 		Development: true,
@@ -514,10 +522,17 @@ func main() {
 	// Register controllers synchronously before mgr.Start().
 	// Controllers don't depend on TLS certificates.
 	plannerImage := webhookdefaulting.PlannerImageFor(operatorVersion, dgdrDefaultImage)
+	var dgdrClusterProfile map[string]any
+	if dgdrClusterProfileJSON != "" {
+		if err := json.Unmarshal([]byte(dgdrClusterProfileJSON), &dgdrClusterProfile); err != nil || dgdrClusterProfile == nil {
+			setupLog.Error(err, "--dgdr-cluster-profile must be a JSON object")
+			os.Exit(1)
+		}
+	}
 	if err := registerControllers(
 		mgr, operatorCfg, runtimeConfig,
 		dockerSecretRetriever, sshKeyManager,
-		operatorImage, pullPolicy, plannerImage, dgdrRuntimeImageSource, dynamoVersion,
+		operatorImage, pullPolicy, plannerImage, dgdrRuntimeImageSource, dgdrClusterProfile, dynamoVersion,
 	); err != nil {
 		setupLog.Error(err, "failed to register controllers")
 		os.Exit(1)
@@ -569,6 +584,7 @@ func registerControllers(
 	operatorPullPolicy corev1.PullPolicy,
 	plannerImage string,
 	dgdrRuntimeImageSource string,
+	dgdrClusterProfile map[string]any,
 	dynamoVersion string,
 ) error {
 	if operatorCfg.Namespace.Restricted == "" {
@@ -642,6 +658,7 @@ func registerControllers(
 		DockerSecretRetriever:   dockerSecretRetriever,
 		PlannerImage:            plannerImage,
 		RuntimeImageSource:      dgdrRuntimeImageSource,
+		ClusterProfile:          dgdrClusterProfile,
 		DynamoVersion:           dynamoVersion,
 		OperatorImage:           operatorImage,
 		OperatorImagePullPolicy: operatorPullPolicy,

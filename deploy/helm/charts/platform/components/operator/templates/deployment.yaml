@@ -116,6 +116,9 @@ spec:
         {{- with .Values.controllerManager.manager.dgdrRuntimeImageSource }}
         - {{ printf "--dgdr-runtime-image-source=%s" . | quote }}
         {{- end }}
+        {{- with .Values.controllerManager.manager.dgdrClusterProfile }}
+        - {{ printf "--dgdr-cluster-profile=%s" (toJson .) | quote }}
+        {{- end }}
         command:
         - /manager
         env:

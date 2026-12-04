@@ -133,6 +133,8 @@ controllerManager:
     dgdrDefaultImage: ""
     # -- Published Dynamo image v1beta2 Runs derive backend runtime images from; empty uses the Planner image
     dgdrRuntimeImageSource: ""
+    # -- Cluster profile merged into every Candidate DGD of v1beta2 Runs (see aisimulate output/dgd/cluster_profile.py)
+    dgdrClusterProfile: {}
     resources:
       limits:
         cpu: 1024m

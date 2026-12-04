@@ -47,6 +47,7 @@ type DynamoGraphDeploymentRunSetupOptions struct {
 	DockerSecretRetriever   DockerSecretRetriever
 	PlannerImage            string
 	RuntimeImageSource      string
+	ClusterProfile          map[string]any
 	DynamoVersion           string
 	OperatorImage           string
 	OperatorImagePullPolicy corev1.PullPolicy
@@ -167,6 +168,7 @@ func SetupDynamoGraphDeploymentRunV1beta2(mgr ctrl.Manager, opts DynamoGraphDepl
 		DockerSecretRetriever:   opts.DockerSecretRetriever,
 		PlannerImage:            opts.PlannerImage,
 		RuntimeImageSource:      opts.RuntimeImageSource,
+		ClusterProfile:          opts.ClusterProfile,
 		DynamoVersion:           opts.DynamoVersion,
 		OperatorImage:           opts.OperatorImage,
 		OperatorImagePullPolicy: opts.OperatorImagePullPolicy,
