@@ -11,3 +11,4 @@ tmux kill-session -t vcaws 2>/dev/null
 # Synced static PVs on the host are Retain: remove the host PV object (FSx data untouched).
 kubectl --context "$CONTEXT" get pv -o name | grep 'vcluster-dgdr-aws-model-cache' | xargs -r kubectl --context "$CONTEXT" delete
 kubectl --context "$CONTEXT" get clusterrole,clusterrolebinding -o name | grep 'vc-dgdr-aws-v-' || echo "vcluster cluster RBAC removed"
+rm -f "$VCKUBE"   # no key inside, but nothing to keep after the vcluster is gone

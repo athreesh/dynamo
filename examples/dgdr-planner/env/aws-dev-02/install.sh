@@ -17,8 +17,30 @@ helm upgrade --install dgdr-aws loft/vcluster --version 0.38.0 -n "$NS" --kube-c
 # Reach the vcluster API through a restarting port-forward (tmux session vcaws).
 tmux has-session -t vcaws 2>/dev/null || tmux new-session -d -s vcaws \
   "while true; do kubectl --context $CONTEXT -n $NS port-forward svc/dgdr-aws $PORT:443; sleep 2; done"
-kubectl --context "$CONTEXT" -n "$NS" get secret vc-dgdr-aws -o jsonpath='{.data.config}' | base64 -d \
-  | sed "s#server: https://[^ ]*#server: https://127.0.0.1:$PORT#" > "$VCKUBE"; chmod 600 "$VCKUBE"
+# Kubeconfig without the client key: server, public CA, and vc-credential.sh as an exec plugin that reads
+# the cert/key from the host Secret per call. Created 0600 from the start.
+CA=$(kubectl --context "$CONTEXT" -n "$NS" get secret vc-dgdr-aws -o jsonpath='{.data.config}' | base64 -d \
+  | python3 -c 'import sys, yaml; print(yaml.safe_load(sys.stdin)["clusters"][0]["cluster"]["certificate-authority-data"])')
+(umask 077; cat > "$VCKUBE" <<KUBECONFIG
+apiVersion: v1
+kind: Config
+clusters:
+- name: dgdr-aws
+  cluster: {server: "https://127.0.0.1:$PORT", certificate-authority-data: "$CA"}
+users:
+- name: dgdr-aws
+  user:
+    exec:
+      apiVersion: client.authentication.k8s.io/v1
+      command: "$HERE/vc-credential.sh"
+      env: [{name: CONTEXT, value: "$CONTEXT"}, {name: NS, value: "$NS"}, {name: VC, value: dgdr-aws}]
+      interactiveMode: Never
+contexts:
+- name: dgdr-aws
+  context: {cluster: dgdr-aws, user: dgdr-aws}
+current-context: dgdr-aws
+KUBECONFIG
+)
 export KUBECONFIG=$VCKUBE
 until kubectl get ns >/dev/null 2>&1; do sleep 2; done
 
