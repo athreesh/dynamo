@@ -23,6 +23,7 @@ spec:
           envFrom:
           - secretRef:
               name: hf-token-secret
+              optional: true
     runtimeVersionOverride: 1.5.0
   - name: decode
     type: decode
@@ -72,6 +73,7 @@ spec:
           envFrom:
           - secretRef:
               name: hf-token-secret
+              optional: true
     runtimeVersionOverride: 1.5.0
   - name: prefill
     type: prefill
@@ -120,4 +122,5 @@ spec:
           envFrom:
           - secretRef:
               name: hf-token-secret
+              optional: true
     runtimeVersionOverride: 1.5.0
