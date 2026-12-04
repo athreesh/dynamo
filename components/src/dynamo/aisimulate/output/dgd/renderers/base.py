@@ -286,12 +286,21 @@ def _native_context_window(model_name: Any) -> int | None:
         return None
 
 
-def _rope_window(rope_scaling: Any) -> int | None:
-    """Return factor * original_max_position_embeddings for valid RoPE facts."""
-    if not isinstance(rope_scaling, dict):
+def _rope_window(rope_parameters: Any) -> int | None:
+    """Return factor * original_max_position_embeddings for usable RoPE facts.
+
+    ``rope_theta`` is required: transformers 5 drops the legacy ``rope_scaling``
+    form, and vLLM model init fails without the base frequency.
+    """
+    if not isinstance(rope_parameters, dict):
         return None
-    factor = rope_scaling.get("factor")
-    original = rope_scaling.get("original_max_position_embeddings")
+    theta = rope_parameters.get("rope_theta")
+    if isinstance(theta, bool) or not isinstance(theta, (int, float)) or theta <= 0:
+        return None
+    if not rope_parameters.get("rope_type"):
+        return None
+    factor = rope_parameters.get("factor")
+    original = rope_parameters.get("original_max_position_embeddings")
     if isinstance(factor, bool) or not isinstance(factor, (int, float)):
         return None
     if isinstance(original, bool) or not isinstance(original, int):
@@ -307,20 +316,23 @@ def _fit_context_window(
     """Keep context_length servable by the model.
 
     Within the model's native window nothing changes. Beyond it, vLLM needs the
-    model's RoPE scaling facts (Candidate ``rope_scaling``, from the Request or
-    recipe) passed as ``--hf-overrides``; without them the length is clamped to
+    model's RoPE facts (Candidate ``rope_parameters`` with ``rope_theta``, from
+    the Request or recipe) passed as ``--hf-overrides``; without them the length is clamped to
     the native window and the reason is recorded on the DGD.
     """
     native = _native_context_window(candidate.config.get("model_name"))
     if native is None or context_length <= native:
         return context_length, None
 
-    rope_scaling = candidate.config.get("rope_scaling")
-    rope_window = _rope_window(rope_scaling)
+    rope_parameters = candidate.config.get("rope_parameters")
+    rope_window = _rope_window(rope_parameters)
     backend = candidate.config.get("backend")
     if backend == "vllm" and rope_window is not None and rope_window > native:
         fitted = min(context_length, rope_window)
-        overrides = {"rope_scaling": rope_scaling, "max_position_embeddings": fitted}
+        overrides = {
+            "rope_parameters": rope_parameters,
+            "max_position_embeddings": fitted,
+        }
         if fitted == context_length:
             return fitted, overrides
         reason = (
@@ -331,10 +343,14 @@ def _fit_context_window(
         fitted, overrides = native, None
         if backend != "vllm":
             why = f"RoPE overrides are not rendered for backend {backend!r}"
-        elif rope_scaling is None:
-            why = "no rope_scaling facts were supplied"
+        elif rope_parameters is None:
+            why = "no rope_parameters facts were supplied"
         else:
-            why = f"rope_scaling {rope_scaling!r} does not extend the window"
+            why = (
+                f"rope_parameters {rope_parameters!r} do not extend the window "
+                "(rope_type, factor, original_max_position_embeddings and "
+                "rope_theta are required)"
+            )
         reason = (
             f"context_length {context_length} exceeds the model's native window "
             f"{native} and {why}; clamped to {native}"

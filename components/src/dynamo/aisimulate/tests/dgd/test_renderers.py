@@ -596,7 +596,14 @@ def test_generation_options_require_semver_image_without_override() -> None:
         )
 
 
-_YARN = {"rope_type": "yarn", "factor": 4.0, "original_max_position_embeddings": 32768}
+# The payload that started Qwen3-32B at 131072 on vllm-runtime-nightly:20261130-9f1f082
+# (the legacy rope_scaling form crashed in model init on the same image).
+_YARN = {
+    "rope_type": "yarn",
+    "factor": 4.0,
+    "original_max_position_embeddings": 32768,
+    "rope_theta": 1000000,
+}
 
 
 def _patched_context(monkeypatch, native, **candidate_config) -> dict:
@@ -633,13 +640,13 @@ def test_context_within_native_window_is_unchanged(monkeypatch) -> None:
 
 def test_context_beyond_window_emits_rope_overrides(monkeypatch) -> None:
     dgd = _patched_context(
-        monkeypatch, 40960, context_length=131072, rope_scaling=_YARN
+        monkeypatch, 40960, context_length=131072, rope_parameters=_YARN
     )
 
     args = _worker_args(dgd)
     assert _arg(args, "--max-model-len") == "131072"
     assert json.loads(_arg(args, "--hf-overrides")) == {
-        "rope_scaling": _YARN,
+        "rope_parameters": _YARN,
         "max_position_embeddings": 131072,
     }
     assert "nvidia.com/dgdr-context-clamp" not in dgd["metadata"].get("annotations", {})
@@ -652,12 +659,12 @@ def test_context_beyond_window_without_rope_facts_clamps(monkeypatch) -> None:
     assert _arg(args, "--max-model-len") == "40960"
     assert "--hf-overrides" not in args
     reason = dgd["metadata"]["annotations"]["nvidia.com/dgdr-context-clamp"]
-    assert "no rope_scaling facts" in reason and "40960" in reason
+    assert "no rope_parameters facts" in reason and "40960" in reason
 
 
 def test_context_beyond_rope_window_clamps_to_it(monkeypatch) -> None:
     dgd = _patched_context(
-        monkeypatch, 40960, context_length=262144, rope_scaling=_YARN
+        monkeypatch, 40960, context_length=262144, rope_parameters=_YARN
     )
 
     args = _worker_args(dgd)
@@ -672,3 +679,17 @@ def test_unknown_native_window_keeps_candidate_context(monkeypatch) -> None:
     dgd = _patched_context(monkeypatch, None, context_length=131072)
 
     assert _arg(_worker_args(dgd), "--max-model-len") == "131072"
+
+
+def test_rope_facts_without_theta_clamp(monkeypatch) -> None:
+    legacy = {k: v for k, v in _YARN.items() if k != "rope_theta"}
+    dgd = _patched_context(
+        monkeypatch, 40960, context_length=131072, rope_parameters=legacy
+    )
+
+    args = _worker_args(dgd)
+    assert _arg(args, "--max-model-len") == "40960"
+    assert "--hf-overrides" not in args
+    assert "rope_theta are required" in (
+        dgd["metadata"]["annotations"]["nvidia.com/dgdr-context-clamp"]
+    )
