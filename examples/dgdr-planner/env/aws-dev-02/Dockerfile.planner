@@ -1,7 +1,9 @@
-# Thin Planner/DGDR image: the fork's Python (planner, profiler, aisimulate) on top of the nightly image.
+# Thin Planner/DGDR image: the fork's Python (planner, profiler, aisimulate, and common/container_images.py
+# for the -nightly suffix fix, 53c86018bf) on top of the nightly image.
 # Build context: components/src/dynamo
 ARG NIGHTLY=nvcr.io/nvidia/ai-dynamo/dynamo-planner-nightly:20261130-9f1f082
 FROM ${NIGHTLY}
 COPY planner /workspace/components/src/dynamo/planner
 COPY profiler /workspace/components/src/dynamo/profiler
 COPY aisimulate /opt/dynamo/venv/lib/python3.13/site-packages/dynamo/aisimulate
+COPY common/container_images.py /opt/dynamo/venv/lib/python3.13/site-packages/dynamo/common/container_images.py
