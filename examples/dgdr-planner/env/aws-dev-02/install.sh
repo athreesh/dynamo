@@ -8,6 +8,8 @@ HERE=$(cd "$(dirname "$0")" && pwd); REPO=$(git -C "$HERE" rev-parse --show-topl
 CONTEXT=${CONTEXT:-nv-prd-dgxc.teleport.sh-dynamo-aws-dev-02}; NS=${NS:-amaddipoti-dgdr-tryout}
 # Fork operator only: worker images derive from this published nightly (the nightly operator lacks the flag).
 NIGHTLY_PLANNER=${NIGHTLY_PLANNER:-nvcr.io/nvidia/ai-dynamo/dynamo-planner-nightly:20261130-9f1f082}
+# Host kubeconfig the credential plugin uses (kubectl hands the plugin the vcluster KUBECONFIG instead).
+HOST_KUBECONFIG=$(python3 -c 'import os, sys; print(os.pathsep.join(os.path.abspath(p) for p in sys.argv[1].split(os.pathsep) if p))' "${KUBECONFIG:-$HOME/.kube/config}")
 VCKUBE=${VCKUBE:-/tmp/vc-aws.kubeconfig}; PORT=${PORT:-8444}; REG=${REG:-ghcr.io/athreesh}
 
 helm repo add loft https://charts.loft.sh >/dev/null 2>&1 || true
@@ -33,7 +35,7 @@ users:
     exec:
       apiVersion: client.authentication.k8s.io/v1
       command: "$HERE/vc-credential.sh"
-      env: [{name: CONTEXT, value: "$CONTEXT"}, {name: NS, value: "$NS"}, {name: VC, value: dgdr-aws}]
+      env: [{name: CONTEXT, value: "$CONTEXT"}, {name: NS, value: "$NS"}, {name: VC, value: dgdr-aws}, {name: HOST_KUBECONFIG, value: "$HOST_KUBECONFIG"}]
       interactiveMode: Never
 contexts:
 - name: dgdr-aws
@@ -42,7 +44,8 @@ current-context: dgdr-aws
 KUBECONFIG
 )
 export KUBECONFIG=$VCKUBE
-until kubectl get ns >/dev/null 2>&1; do sleep 2; done
+for i in $(seq 90); do kubectl get ns >/dev/null 2>&1 && break; sleep 2; done
+kubectl get ns >/dev/null || { echo "vcluster API not reachable through $VCKUBE after 3 min" >&2; exit 1; }
 
 kubectl apply -f "$HERE/model-cache.yaml"
 # update (not build): rebuilds the local operator subchart so fork chart changes are installed.
