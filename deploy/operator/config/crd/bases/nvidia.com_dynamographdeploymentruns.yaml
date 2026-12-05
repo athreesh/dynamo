@@ -114,6 +114,32 @@ spec:
                   minItems: 1
                   type: array
                   x-kubernetes-list-type: set
+                baseline:
+                  description: Baseline names a recipe deployment to evaluate on the same workload before the search.
+                  properties:
+                    dgd:
+                      description: |-
+                        DGD is the recipe's DynamoGraphDeployment (nvidia.com/v1alpha1 services or
+                        nvidia.com/v1beta1 components; the full object or only its spec). Only vLLM workers are
+                        read. Their parallelism, replicas, KV cache, scheduler limits and --max-model-len pin the
+                        baseline evaluation; --max-model-len and RoPE facts from --hf-overrides also apply to the
+                        search, unless spec.aisim.inputOverrides sets engine.context_length or
+                        dgdr_run.rope_parameters.
+                      type: object
+                      x-kubernetes-preserve-unknown-fields: true
+                    name:
+                      description: Name labels the baseline in status, for example the recipe's name.
+                      maxLength: 63
+                      type: string
+                    ropeTheta:
+                      description: |-
+                        RopeTheta is the model's RoPE base frequency. Recipes that use the legacy rope_scaling
+                        form omit it, and vLLM needs it with rope_parameters. A rope_theta in the recipe or in
+                        spec.aisim.inputOverrides dgdr_run.rope_parameters wins.
+                      type: number
+                  required:
+                    - dgd
+                  type: object
                 hardware:
                   description: |-
                     Hardware bounds the accelerator configurations evaluated by the search.

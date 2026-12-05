@@ -58,6 +58,8 @@ const (
 	dgdrRunDynamoVersionKey        = "dynamo-version"
 	dgdrRunSnapshotPathKey         = "snapshot-path"
 	dgdrRunImagePullSecretsKey     = "image-pull-secrets.json"
+	dgdrRunBaselineInputKey        = "baseline.json"
+	dgdrRunBaselineSnapshotDir     = "baseline"
 	dgdrRunInputMountPath          = "/etc/aisimulate"
 	dgdrRunInputPath               = dgdrRunInputMountPath + "/" + dgdrRunInputKey
 	dgdrRunSnapshotPath            = "/var/run/aisimulate/output"
@@ -956,23 +958,34 @@ func (r *DynamoGraphDeploymentRunV1beta2Reconciler) reconcileInput(
 		return dgdrRunExecution{}, err
 	}
 
-	input, err := dgdrRunInput(run, execution.RuntimeImageSource, execution.DynamoVersion)
+	input, baseline, err := dgdrRunInput(run, execution.RuntimeImageSource, execution.DynamoVersion)
 	if err != nil {
 		return dgdrRunExecution{}, &dgdrRunPermanentExecutionError{cause: err}
 	}
 	// Operator-owned like runtime_image: only the operator's profile (or none) reaches the
 	// renderer, whatever a Request override supplied; frozen with the execution.
-	output, ok := input["dgdr_run"].(map[string]any)
-	if !ok {
-		return dgdrRunExecution{}, &dgdrRunPermanentExecutionError{cause: errors.New("AISimulate input has no dgdr_run section")}
-	}
-	delete(output, "cluster_profile")
-	if r.ClusterProfile != nil {
-		output["cluster_profile"] = r.ClusterProfile
+	for _, in := range []map[string]any{input, baseline} {
+		if in == nil {
+			continue
+		}
+		output, ok := in["dgdr_run"].(map[string]any)
+		if !ok {
+			return dgdrRunExecution{}, &dgdrRunPermanentExecutionError{cause: errors.New("AISimulate input has no dgdr_run section")}
+		}
+		delete(output, "cluster_profile")
+		if r.ClusterProfile != nil {
+			output["cluster_profile"] = r.ClusterProfile
+		}
 	}
 	contents, err := aisimulate.MarshalInput(input)
 	if err != nil {
 		return dgdrRunExecution{}, &dgdrRunPermanentExecutionError{cause: fmt.Errorf("encode AISimulate input: %w", err)}
+	}
+	var baselineContents []byte
+	if baseline != nil {
+		if baselineContents, err = aisimulate.MarshalInput(baseline); err != nil {
+			return dgdrRunExecution{}, &dgdrRunPermanentExecutionError{cause: fmt.Errorf("encode AISimulate baseline input: %w", err)}
+		}
 	}
 	execution.Input, err = dgdrRunStatusInput(string(contents))
 	if err != nil {
@@ -1001,6 +1014,9 @@ func (r *DynamoGraphDeploymentRunV1beta2Reconciler) reconcileInput(
 			dgdrRunSnapshotPathKey:        execution.SnapshotPath,
 			dgdrRunImagePullSecretsKey:    string(pullSecrets),
 		},
+	}
+	if baselineContents != nil {
+		configMap.Data[dgdrRunBaselineInputKey] = string(baselineContents)
 	}
 	desired := configMap
 	configMap = &corev1.ConfigMap{Name: name, Namespace: run.Namespace}
@@ -1051,9 +1067,9 @@ func dgdrRunInput(
 	run *nvidiacomv1beta2.DynamoGraphDeploymentRun,
 	runtimeImageSource string,
 	dynamoVersion string,
-) (map[string]any, error) {
+) (map[string]any, map[string]any, error) {
 	if run.Spec.Recommendation == nil || run.Spec.Recommendation.MaxCandidates < 1 {
-		return nil, errors.New("spec.recommendation.maxCandidates must be defaulted before the Run is created")
+		return nil, nil, errors.New("spec.recommendation.maxCandidates must be defaulted before the Run is created")
 	}
 	output := map[string]any{
 		"name":           run.Name,
@@ -1062,7 +1078,7 @@ func dgdrRunInput(
 	underlay := map[string]any{"dgdr_run": output}
 	input, err := aisimulate.LowerWithUnderlay(&run.Spec.NativeSearchInput, underlay)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 
 	// Apply operator-owned execution values after user overrides have won over public search fields.
@@ -1080,7 +1096,7 @@ func dgdrRunInput(
 	// and override-driven scalar downgrades both propagate correctly to the output adapter.
 	effectiveTarget, _, err := unstructured.NestedString(input, "optimization", "target")
 	if err != nil {
-		return nil, fmt.Errorf("read effective optimization.target: %w", err)
+		return nil, nil, fmt.Errorf("read effective optimization.target: %w", err)
 	}
 	reserved["is_pareto"] = effectiveTarget == aisimulate.TargetPareto
 	if effectiveTarget == aisimulate.TargetPareto {
@@ -1094,10 +1110,21 @@ func dgdrRunInput(
 	}
 	for key, value := range reserved {
 		if err := unstructured.SetNestedField(input, value, "dgdr_run", key); err != nil {
-			return nil, fmt.Errorf("set operator-owned dgdr_run.%s: %w", key, err)
+			return nil, nil, fmt.Errorf("set operator-owned dgdr_run.%s: %w", key, err)
 		}
 	}
-	return input, nil
+	// The baseline is the search input with the recipe pinned; it publishes one evaluation
+	// into its own snapshot directory, which the publisher reads as the baseline.
+	baseline, err := aisimulate.ApplyBaseline(&run.Spec.NativeSearchInput, input)
+	if err != nil || baseline == nil {
+		return input, nil, err
+	}
+	baselineOutput, _ := baseline["dgdr_run"].(map[string]any)
+	baselineOutput["max_candidates"] = int64(1)
+	baselineOutput["is_pareto"] = false
+	delete(baselineOutput, "pareto_objectives")
+	baselineOutput["snapshot_dir"] = dgdrRunSnapshotPath + "/" + dgdrRunBaselineSnapshotDir
+	return input, baseline, nil
 }
 
 type dgdrRunExecution struct {

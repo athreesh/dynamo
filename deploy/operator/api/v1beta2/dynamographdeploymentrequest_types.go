@@ -422,6 +422,32 @@ type OverridesSpec struct {
 	DGD *runtime.RawExtension `json:"dgd,omitempty"`
 }
 
+// BaselineSpec names a recipe deployment that the Run evaluates on the same workload before
+// the search, so Candidates can be reported as changes against it.
+type BaselineSpec struct {
+	// Name labels the baseline in status, for example the recipe's name.
+	// +optional
+	// +kubebuilder:validation:MaxLength=63
+	Name string `json:"name,omitempty"`
+
+	// DGD is the recipe's DynamoGraphDeployment (nvidia.com/v1alpha1 services or
+	// nvidia.com/v1beta1 components; the full object or only its spec). Only vLLM workers are
+	// read. Their parallelism, replicas, KV cache, scheduler limits and --max-model-len pin the
+	// baseline evaluation; --max-model-len and RoPE facts from --hf-overrides also apply to the
+	// search, unless spec.aisim.inputOverrides sets engine.context_length or
+	// dgdr_run.rope_parameters.
+	// +kubebuilder:pruning:PreserveUnknownFields
+	// +kubebuilder:validation:Schemaless
+	// +kubebuilder:validation:Type=object
+	DGD *runtime.RawExtension `json:"dgd"`
+
+	// RopeTheta is the model's RoPE base frequency. Recipes that use the legacy rope_scaling
+	// form omit it, and vLLM needs it with rope_parameters. A rope_theta in the recipe or in
+	// spec.aisim.inputOverrides dgdr_run.rope_parameters wins.
+	// +optional
+	RopeTheta *float64 `json:"ropeTheta,omitempty"`
+}
+
 // NativeSearchInput defines the v1beta2 search input shared by Requests and
 // immutable Runs.
 type NativeSearchInput struct {
@@ -478,6 +504,10 @@ type NativeSearchInput struct {
 	// Overrides customizes the generated DGD without changing AISimulate execution.
 	// +optional
 	Overrides *OverridesSpec `json:"overrides,omitempty"`
+
+	// Baseline names a recipe deployment to evaluate on the same workload before the search.
+	// +optional
+	Baseline *BaselineSpec `json:"baseline,omitempty"`
 }
 
 // DynamoGraphDeploymentRequestNativeSpec contains the native v1beta2 request fields.

@@ -128,7 +128,7 @@ func TestDGDRV1beta2TraceRequestLoweringGolden(t *testing.T) {
 
 	t.Log("Lower the stored Run as the Run controller does, in a fixed namespace so the golden file is stable")
 	run.Namespace = "test-ns"
-	input, err := dgdrRunInput(run, "example.com/dynamo-planner:1.2.3", "1.2.3")
+	input, _, err := dgdrRunInput(run, "example.com/dynamo-planner:1.2.3", "1.2.3")
 	if err != nil {
 		t.Fatalf("lower the Run: %v", err)
 	}

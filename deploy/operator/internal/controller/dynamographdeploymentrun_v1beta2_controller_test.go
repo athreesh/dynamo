@@ -1717,7 +1717,7 @@ func TestDGDRRunInputResolvesRuntimeVersion(t *testing.T) {
 			if tt.wantErr {
 				return
 			}
-			input, err := dgdrRunInput(dgdrRunForTest(t, map[string]any{}), runtimeImage, version)
+			input, _, err := dgdrRunInput(dgdrRunForTest(t, map[string]any{}), runtimeImage, version)
 			if err != nil {
 				t.Fatalf("lower input: %v", err)
 			}
@@ -1776,7 +1776,7 @@ func TestDGDRRunInputIsParetoFollowsEffectiveTarget(t *testing.T) {
 			run.Spec.AISim = &nvidiacomv1beta2.AISimSpec{InputOverrides: &runtime.RawExtension{Raw: raw}}
 
 			t.Log("Lower the effective input through the real lowering/merge path")
-			input, err := dgdrRunInput(run, "example.com/dynamo-planner:1.7.0", "1.7.0")
+			input, _, err := dgdrRunInput(run, "example.com/dynamo-planner:1.7.0", "1.7.0")
 			if err != nil {
 				t.Fatalf("dgdrRunInput: %v", err)
 			}
@@ -2210,7 +2210,7 @@ func TestDGDRRunInputLetsOverridesReplaceOrDeleteTheTypedTraceSource(t *testing.
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Log("Lower a trace Run whose overrides name the traffic the trace lowers")
-			input, err := dgdrRunInput(dgdrRunWithTraceForTest(t, tt.overrides), "example.com/dynamo-planner:1.2.3", "1.2.3")
+			input, _, err := dgdrRunInput(dgdrRunWithTraceForTest(t, tt.overrides), "example.com/dynamo-planner:1.2.3", "1.2.3")
 			if err != nil {
 				t.Fatalf("lower input: %v", err)
 			}
@@ -3483,5 +3483,41 @@ func TestDGDRRunTraceClaimReconcilerWatchesOnlyWhatReleasesAClaim(t *testing.T) 
 	if dgdrRunDeleteEvents.Create(event.CreateEvent{Object: run}) || dgdrRunDeleteEvents.Update(event.UpdateEvent{ObjectOld: run, ObjectNew: run}) ||
 		!dgdrRunDeleteEvents.Delete(event.DeleteEvent{Object: run}) || dgdrRunDeleteEvents.Generic(event.GenericEvent{Object: run}) {
 		t.Fatal("the event filter must pass deletions only")
+	}
+}
+
+func TestDGDRRunInputBaselineHasOwnSnapshotAndOneCandidate(t *testing.T) {
+	run := dgdrRunForTest(t, map[string]any{})
+	recipe := `{"spec":{"services":{"W":{"componentType":"worker","replicas":1,"extraPodSpec":{"mainContainer":{
+		"command":["python3","-m","dynamo.vllm"],
+		"args":["--tensor-parallel-size","2","--max-model-len","65536",
+			"--hf-overrides","{\"rope_scaling\":{\"rope_type\":\"yarn\",\"factor\":2.0,\"original_max_position_embeddings\":32768}}"]}}}}}}`
+	run.Spec.Baseline = &nvidiacomv1beta2.BaselineSpec{DGD: &runtime.RawExtension{Raw: []byte(recipe)}, RopeTheta: ptr.To(1e6)}
+	input, baseline, err := dgdrRunInput(run, "example.com/dynamo-planner:1.7.0", "1.7.0")
+	if err != nil {
+		t.Fatalf("lower input: %v", err)
+	}
+	if baseline == nil {
+		t.Fatal("no baseline input")
+	}
+	searchOut := input["dgdr_run"].(map[string]any)
+	baseOut := baseline["dgdr_run"].(map[string]any)
+	if searchOut["snapshot_dir"] != dgdrRunSnapshotPath || baseOut["snapshot_dir"] != dgdrRunSnapshotPath+"/baseline" {
+		t.Fatalf("snapshot dirs = %v, %v", searchOut["snapshot_dir"], baseOut["snapshot_dir"])
+	}
+	if baseOut["max_candidates"] != int64(1) || searchOut["max_candidates"] != int64(2) {
+		t.Fatalf("max_candidates = %v (baseline), %v (search)", baseOut["max_candidates"], searchOut["max_candidates"])
+	}
+	for name, out := range map[string]map[string]any{"search": searchOut, "baseline": baseOut} {
+		rope, _ := out["rope_parameters"].(map[string]any)
+		if rope["rope_type"] != "yarn" || rope["rope_theta"] != 1e6 {
+			t.Fatalf("%s rope_parameters = %v", name, rope)
+		}
+	}
+	if got, _, _ := unstructured.NestedFieldNoCopy(baseline, "engine", "workers", "aggregated", "parallelism", "tensor"); got != int64(2) {
+		t.Fatalf("baseline tensor = %v", got)
+	}
+	if _, _, err := dgdrRunInput(dgdrRunForTest(t, map[string]any{}), "example.com/dynamo-planner:1.7.0", "1.7.0"); err != nil {
+		t.Fatalf("no baseline: %v", err)
 	}
 }
