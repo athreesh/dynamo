@@ -45,6 +45,7 @@ spec:
         mode: disaggregated
         context_length: 131072
         workers:
+          aggregated: {"$null": true}   # drop the lowered aggregated worker; disaggregated only
           prefill:
             parallelism: {preset: false, tensor: 4, replicas: 1, pipeline: 1, attention_data: 1}
             kv_cache: {block_size: 64, prefix_caching: false}
