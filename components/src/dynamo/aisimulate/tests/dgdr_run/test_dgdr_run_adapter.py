@@ -1973,9 +1973,9 @@ def test_incomplete_request_rope_parameters_fail_before_search() -> None:
         _rope_config(legacy).validate_generation_options("vllm")
 
 
-@pytest.mark.parametrize("rope_type", ["yanr", 7])
+@pytest.mark.parametrize("rope_type", ["yanr", 7, ["yarn"], {"yarn": 1}])
 def test_unsupported_request_rope_type_fails_before_search(rope_type) -> None:
     with pytest.raises(ValueError, match="rope_parameters needs"):
-        _rope_config({**_QWEN3_YARN, "rope_type": rope_type}).validate_generation_options(
-            "vllm"
-        )
+        _rope_config(
+            {**_QWEN3_YARN, "rope_type": rope_type}
+        ).validate_generation_options("vllm")

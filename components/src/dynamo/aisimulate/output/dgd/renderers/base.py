@@ -313,7 +313,8 @@ def _rope_window(rope_parameters: Any) -> int | None:
     theta = rope_parameters.get("rope_theta")
     if isinstance(theta, bool) or not isinstance(theta, (int, float)) or theta <= 0:
         return None
-    if rope_parameters.get("rope_type") not in _ROPE_WINDOW_TYPES:
+    rope_type = rope_parameters.get("rope_type")
+    if not isinstance(rope_type, str) or rope_type not in _ROPE_WINDOW_TYPES:
         return None
     factor = rope_parameters.get("factor")
     original = rope_parameters.get("original_max_position_embeddings")

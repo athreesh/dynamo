@@ -737,7 +737,9 @@ def test_rope_facts_without_theta_clamp(monkeypatch) -> None:
     )
 
 
-@pytest.mark.parametrize("rope_type", ["yanr", 7, "longrope", None])
+@pytest.mark.parametrize(
+    "rope_type", ["yanr", 7, "longrope", None, [], ["yarn"], {}, {"yarn": 1}]
+)
 def test_unsupported_rope_type_clamps(monkeypatch, rope_type) -> None:
     dgd = _patched_context(
         monkeypatch,
