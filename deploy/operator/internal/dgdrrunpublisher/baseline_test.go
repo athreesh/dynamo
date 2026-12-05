@@ -138,7 +138,7 @@ func TestCandidateDeltaReportsTopologyAcrossAModeChange(t *testing.T) {
 		Metrics:    &runtime.RawExtension{Raw: []byte(`{"gpu_hours":2}`)},
 		Parameters: &runtime.RawExtension{Raw: []byte(`{"deployment_mode":"disagg","prefill_tp":4,"decode_tp":4,"prefill_replicas":1,"decode_replicas":1}`)},
 	}
-	delta := CandidateDelta(baseline, map[string]any{"deployment_mode": "agg", "tp": 8.0, "replicas": 1.0}, map[string]any{"gpu_hours": 1.0})
+	delta := CandidateDelta(baseline, map[string]any{"deployment_mode": "agg", "tp": 8.0, "replicas": 1.0, "agg_block_size": nil}, map[string]any{"gpu_hours": 1.0})
 	want := map[string]any{
 		"deployment_mode":  map[string]any{"baseline": "disagg", "candidate": "agg"},
 		"tp":               map[string]any{"candidate": 8.0},

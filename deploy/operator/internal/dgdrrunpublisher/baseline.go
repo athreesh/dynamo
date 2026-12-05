@@ -133,6 +133,11 @@ func CandidateDelta(baseline *v1beta2.DGDRRunBaseline, parameters, metrics map[s
 		if inCandidate && inBaseline && reflect.DeepEqual(normalizeScalar(value), normalizeScalar(base)) {
 			continue
 		}
+		// An unset placeholder on one side only (agg_block_size: null on a disaggregated
+		// baseline) is not a change.
+		if inCandidate != inBaseline && value == nil && base == nil {
+			continue
+		}
 		change := map[string]any{}
 		if inBaseline {
 			change["baseline"] = base
