@@ -122,6 +122,17 @@ func TestParseRecipeRejects(t *testing.T) {
 			}},
 		}}}}
 	}
+	disagg := func(prefill, decode string) map[string]any {
+		role := func(typ, overrides string) map[string]any {
+			args := []any{"--model", "m"}
+			if overrides != "" {
+				args = append(args, "--hf-overrides", overrides)
+			}
+			return map[string]any{"subComponentType": typ, "extraPodSpec": map[string]any{"mainContainer": map[string]any{
+				"command": []any{"python3", "-m", "dynamo.vllm"}, "args": args}}}
+		}
+		return map[string]any{"spec": map[string]any{"services": map[string]any{"P": role("prefill", prefill), "D": role("decode", decode)}}}
+	}
 	for name, tc := range map[string]struct {
 		dgd  map[string]any
 		want string
@@ -134,6 +145,8 @@ func TestParseRecipeRejects(t *testing.T) {
 		"no spec shape": {map[string]any{"spec": map[string]any{}}, "neither services"},
 		"prefill only":  {map[string]any{"spec": map[string]any{"services": map[string]any{"P": map[string]any{"subComponentType": "prefill", "extraPodSpec": map[string]any{"mainContainer": map[string]any{"command": []any{"python3", "-m", "dynamo.vllm"}}}}}}}, "either one aggregated"},
 		"hf not json":   {worker(`python3 -m dynamo.vllm --hf-overrides '{bad'`), "not a JSON object"},
+		"rope differs":  {disagg(`{"rope_scaling":{"rope_type":"yarn","factor":4}}`, `{"rope_scaling":{"rope_type":"yarn","factor":2}}`), "disagree on the RoPE"},
+		"rope one side": {disagg(`{"rope_scaling":{"rope_type":"yarn","factor":4}}`, ""), "disagree on the RoPE"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			_, err := ParseRecipe(tc.dgd)

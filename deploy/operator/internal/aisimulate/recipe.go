@@ -8,6 +8,7 @@ package aisimulate
 import (
 	"errors"
 	"fmt"
+	"reflect"
 	"sort"
 	"strconv"
 )
@@ -46,7 +47,7 @@ func ParseRecipe(dgd map[string]any) (*Recipe, error) {
 	recipe := &Recipe{}
 	engineWorkers := map[string]any{}
 	roles := map[string]bool{}
-	for _, w := range workers {
+	for i, w := range workers {
 		if roles[w.role] {
 			return nil, fmt.Errorf("recipe has more than one %s worker", w.role)
 		}
@@ -67,9 +68,11 @@ func ParseRecipe(dgd map[string]any) (*Recipe, error) {
 			}
 			recipe.Model = settings.model
 		}
-		if settings.rope != nil {
-			recipe.RopeParameters = settings.rope
+		// Every worker must apply the same RoPE, or the scored context window is ambiguous.
+		if i > 0 && !reflect.DeepEqual(recipe.RopeParameters, settings.rope) {
+			return nil, fmt.Errorf("recipe workers %q and %q disagree on the RoPE scaling in --hf-overrides", workers[0].name, w.name)
 		}
+		recipe.RopeParameters = settings.rope
 		engineWorkers[w.role] = settings.worker
 	}
 	mode := "aggregated"

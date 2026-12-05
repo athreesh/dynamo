@@ -92,16 +92,33 @@ func BaselineRecipe(baseline *v1beta2.BaselineSpec) (*Recipe, error) {
 	return recipe, nil
 }
 
-// CheckBaselineModel fails when the recipe serves a different model than spec.model, so a
-// mismatch is not scored as the baseline. A local path in --model cannot be compared.
+// CheckBaselineModel fails when the recipe serves a different model than the one scored, so a
+// mismatch is not scored as the baseline. The scored model is engine.model from
+// spec.aisim.inputOverrides when set, otherwise spec.model.name. A local path in --model
+// cannot be compared.
 func CheckBaselineModel(spec *v1beta2.NativeSearchInput, recipe *Recipe) error {
-	if spec.Model == nil || spec.Model.Name == "" || recipe.Model == "" || strings.HasPrefix(recipe.Model, "/") {
+	scored := scoredModel(spec)
+	if scored == "" || recipe.Model == "" || strings.HasPrefix(recipe.Model, "/") {
 		return nil
 	}
-	if recipe.Model != spec.Model.Name {
-		return fmt.Errorf("spec.baseline.dgd serves --model %s, not spec.model.name %s", recipe.Model, spec.Model.Name)
+	if recipe.Model != scored {
+		return fmt.Errorf("spec.baseline.dgd serves --model %s, not the scored model %s", recipe.Model, scored)
 	}
 	return nil
+}
+
+func scoredModel(spec *v1beta2.NativeSearchInput) string {
+	overrides, _ := InputOverrides(spec, field.NewPath("spec", "aisim", "inputOverrides"))
+	if engine, ok := overrides["engine"].(map[string]any); ok {
+		if model, set := engine["model"]; set {
+			name, _ := model.(string)
+			return name
+		}
+	}
+	if spec.Model == nil {
+		return ""
+	}
+	return spec.Model.Name
 }
 
 // baselineRope merges RoPE facts by precedence: rope_parameters the Request already put in

@@ -97,11 +97,20 @@ func TestApplyBaselineRequestOverridesWin(t *testing.T) {
 func TestApplyBaselineRejectsAnotherModel(t *testing.T) {
 	spec := baselineSpec(t, nil, nil)
 	spec.Model = &v1beta2.ModelSpec{Name: "Qwen/Qwen3-8B"}
-	if _, err := ApplyBaseline(spec, map[string]any{}); err == nil || !strings.Contains(err.Error(), "not spec.model.name Qwen/Qwen3-8B") {
+	if _, err := ApplyBaseline(spec, map[string]any{}); err == nil || !strings.Contains(err.Error(), "not the scored model Qwen/Qwen3-8B") {
 		t.Fatalf("err = %v", err)
 	}
 	spec.Model.Name = "Qwen/Qwen3-32B"
 	if _, err := ApplyBaseline(spec, map[string]any{}); err != nil {
 		t.Fatal(err)
+	}
+	// inputOverrides engine.model is what is scored, so it must match the recipe too.
+	replaced := baselineSpec(t, map[string]any{"engine": map[string]any{"model": "Qwen/Qwen3-8B"}}, nil)
+	replaced.Model = &v1beta2.ModelSpec{Name: "Qwen/Qwen3-32B"}
+	if err := CheckBaselineModel(replaced, &Recipe{Model: "Qwen/Qwen3-32B"}); err == nil || !strings.Contains(err.Error(), "Qwen/Qwen3-8B") {
+		t.Fatalf("err = %v, want the overridden model rejected", err)
+	}
+	if err := CheckBaselineModel(replaced, &Recipe{Model: "Qwen/Qwen3-8B"}); err != nil {
+		t.Fatalf("the overridden model matches: %v", err)
 	}
 }
