@@ -1,0 +1,59 @@
+# GPU check 1: evaluate the NVIDIA Qwen3-32B AWS recipe's shape on the same trace
+# (recipes/qwen3-32b/vllm/cloud-providers/deploy-aws-p5.48xlarge.yaml): disaggregated 1P1D, TP4,
+# block size 64, prefix caching off, 131072 context. The recipe's legacy rope_scaling override crashes
+# vllm-runtime-nightly:20261130-9f1f082 (gpu-proof S1), so the model facts are the runtime-tested
+# rope_parameters form with rope_theta. Until unit 7b turns a recipe into this pin automatically.
+apiVersion: nvidia.com/v1beta2
+kind: DynamoGraphDeploymentRequest
+metadata:
+  name: qwen-recipe-aws
+  namespace: dgdr
+spec:
+  model:
+    name: Qwen/Qwen3-32B
+  backends:
+  - vllm
+  hardware:
+    gpu:
+      sku: h100_sxm
+      budget: 16
+    numGpusPerNode: 8
+  workload:
+    trace:
+      format: Dynamo
+      source:
+        persistentVolumeClaim:
+          claimName: my-traces
+          subPath: my-workload.jsonl.gz
+  objective:
+    mode: Optimize
+    metric: GoodputPerGPU
+    sla:
+      ttftMs: 2000
+      itlMs: 25
+  recommendation:
+    maxCandidates: 1
+  aisim:
+    inputOverrides:
+      optimizer:
+        algorithm: random
+        max_trials: 4
+        parallelism: 2
+        candidate_timeout_seconds: 900
+        seed: 1
+      engine:
+        mode: disaggregated
+        context_length: 131072
+        workers:
+          prefill:
+            parallelism: {tensor: 4, replicas: 1, pipeline: 1, attention_data: 1}
+            kv_cache: {block_size: 64, prefix_caching: false}
+          decode:
+            parallelism: {tensor: 4, replicas: 1, pipeline: 1, attention_data: 1}
+            kv_cache: {block_size: 64, prefix_caching: false}
+      dgdr_run:
+        rope_parameters:
+          rope_type: yarn
+          factor: 4.0
+          original_max_position_embeddings: 32768
+          rope_theta: 1000000
