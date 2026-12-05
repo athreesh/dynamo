@@ -87,14 +87,43 @@ func TestReconcileWritesTheBaselineOnceWithItsName(t *testing.T) {
 	f.r.Baseline = &v1beta2.DGDRRunBaseline{Metrics: &runtime.RawExtension{Raw: []byte(`{"ttft_ms":500}`)}}
 	f.publish(snapshotJSON(t, PhaseRunning, cand{id: "a"}))
 	f.mustReconcile()
+	if ops := f.takeOps(); !reflect.DeepEqual(ops, []string{"status"}) {
+		t.Fatalf("the baseline must be written before any Candidate, ops = %v", ops)
+	}
 	got := f.lastStatus().Baseline
 	if got == nil || got.Name != "aws-recipe" || !rawEqual(got.Metrics, f.r.Baseline.Metrics) {
 		t.Fatalf("baseline = %+v", got)
 	}
-	f.takeOps()
+	f.mustReconcile()
+	if ops := f.takeOps(); len(ops) == 0 || ops[0] != "create:"+cn("a") {
+		t.Fatalf("the Candidates follow the baseline, ops = %v", ops)
+	}
+	if got := f.lastStatus().Baseline; got == nil || got.Name != "aws-recipe" {
+		t.Fatalf("the Candidate status write must keep the baseline, got %+v", got)
+	}
 	f.mustReconcile()
 	if ops := f.takeOps(); len(ops) != 0 {
 		t.Fatalf("an unchanged baseline must not be rewritten, ops = %v", ops)
+	}
+}
+
+func TestBaselineSurvivesASweeperExitBeforeAnySnapshot(t *testing.T) {
+	f := newFixture(t)
+	f.r.Baseline = &v1beta2.DGDRRunBaseline{Message: "baseline evaluation exited with status 3"}
+	f.exitSweeper(1)
+	f.mustReconcile()
+	if got := f.currentRun().Status.Baseline; got == nil || got.Message != f.r.Baseline.Message {
+		t.Fatalf("run status.baseline = %+v", got)
+	}
+	if f.r.Completion.Finished() {
+		t.Fatal("completion must wait until the baseline is visible")
+	}
+	f.mustReconcile()
+	if !f.r.Completion.Finished() {
+		t.Fatal("the publisher must finish after publishing the baseline")
+	}
+	if got := f.currentRun().Status.Baseline; got == nil {
+		t.Fatal("finishing must not drop the baseline")
 	}
 }
 
@@ -158,6 +187,7 @@ func TestReconcileWritesEachCandidateDelta(t *testing.T) {
 	f.r.Baseline = &v1beta2.DGDRRunBaseline{Metrics: &runtime.RawExtension{Raw: []byte(`{"ttft_ms":500}`)}}
 	f.publish(snapshotJSON(t, PhaseRunning, cand{id: "a", metrics: map[string]any{"ttft_ms": 450.0}}))
 	f.mustReconcile()
+	f.mustReconcile() // the first pass publishes only the baseline
 	var populated bool
 	for _, c := range f.w.populated {
 		if c.ID == "a" {

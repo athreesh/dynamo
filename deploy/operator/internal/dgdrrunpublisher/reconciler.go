@@ -137,6 +137,15 @@ func (r *Reconciler) reconcile(ctx context.Context) error {
 		return nil
 	}
 
+	// Publish the baseline first, on its own: Candidates' deltas refer to it, and it must
+	// survive a search that exits before its first snapshot. Continue once the cache shows it.
+	if baseline := withBaselineName(r.Baseline, &run); baseline != nil && !baselineEqual(baseline, run.Status.Baseline) {
+		status := observedStatus(&run)
+		status.Baseline = baseline
+		_, err := r.updateRunStatus(ctx, &run, status)
+		return err
+	}
+
 	// Read the container state BEFORE the snapshot: the Sweeper's last write precedes its
 	// exit, so an exit observed here means that write is visible to the check below.
 	state, stateErr := r.sweeperState(ctx)
