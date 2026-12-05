@@ -46,10 +46,10 @@ spec:
         context_length: 131072
         workers:
           prefill:
-            parallelism: {tensor: 4, replicas: 1, pipeline: 1, attention_data: 1}
+            parallelism: {preset: false, tensor: 4, replicas: 1, pipeline: 1, attention_data: 1}
             kv_cache: {block_size: 64, prefix_caching: false}
           decode:
-            parallelism: {tensor: 4, replicas: 1, pipeline: 1, attention_data: 1}
+            parallelism: {preset: false, tensor: 4, replicas: 1, pipeline: 1, attention_data: 1}
             kv_cache: {block_size: 64, prefix_caching: false}
       dgdr_run:
         rope_parameters:
