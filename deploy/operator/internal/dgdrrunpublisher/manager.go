@@ -54,6 +54,8 @@ type Config struct {
 	PodName          string
 	SweeperContainer string
 	SnapshotDir      string
+	// BaselineSnapshotDir holds the recipe baseline's snapshot; empty without a baseline.
+	BaselineSnapshotDir string
 	// MinPollInterval and MaxPollInterval bound the snapshot check interval, which backs
 	// off from the minimum to the maximum while the input is unchanged.
 	MinPollInterval time.Duration
@@ -156,6 +158,7 @@ func Run(ctx context.Context, restConfig *rest.Config, cfg Config) error {
 		RunUID:           cfg.RunUID,
 		PodName:          cfg.PodName,
 		SweeperContainer: cfg.SweeperContainer,
+		Baseline:         loadConfiguredBaseline(cfg.BaselineSnapshotDir),
 		Observer:         observer,
 		Store:            store,
 		Completion:       completion,
@@ -218,4 +221,11 @@ func runKeyObject(key types.NamespacedName) client.Object {
 	run := &v1beta2.DynamoGraphDeploymentRun{}
 	run.Namespace, run.Name = key.Namespace, key.Name
 	return run
+}
+
+func loadConfiguredBaseline(dir string) *v1beta2.DGDRRunBaseline {
+	if dir == "" {
+		return nil
+	}
+	return LoadBaseline(dir)
 }

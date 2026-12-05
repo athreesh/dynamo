@@ -3521,3 +3521,53 @@ func TestDGDRRunInputBaselineHasOwnSnapshotAndOneCandidate(t *testing.T) {
 		t.Fatalf("no baseline: %v", err)
 	}
 }
+
+func TestDGDRRunJobEvaluatesTheBaselineBeforeTheSearch(t *testing.T) {
+	run := dgdrRunForTest(t, map[string]any{})
+	recipe := `{"spec":{"services":{"W":{"componentType":"worker","extraPodSpec":{"mainContainer":{
+		"command":["python3","-m","dynamo.vllm"],"args":["--tensor-parallel-size","2"]}}}}}}`
+	run.Spec.Baseline = &nvidiacomv1beta2.BaselineSpec{Name: "recipe", DGD: &runtime.RawExtension{Raw: []byte(recipe)}}
+	f := newDGDRRunFixture(t, run)
+	f.reconcile()
+	job := f.job()
+	configMap := &corev1.ConfigMap{}
+	if err := f.client.Get(t.Context(), client.ObjectKeyFromObject(job), configMap); err != nil {
+		t.Fatalf("get execution ConfigMap: %v", err)
+	}
+	if configMap.Data[dgdrRunBaselineInputKey] == "" {
+		t.Fatal("the execution ConfigMap has no baseline input")
+	}
+	execution, err := dgdrRunExecutionFromConfigMap(configMap)
+	if err != nil || !execution.Baseline {
+		t.Fatalf("execution = %+v, %v; want a baseline", execution, err)
+	}
+	inits := job.Spec.Template.Spec.InitContainers
+	if len(inits) != 1 || inits[0].Name != dgdrRunBaselineContainer {
+		t.Fatalf("init containers = %v, want the baseline", inits)
+	}
+	if got := strings.Join(inits[0].Args, " "); !strings.Contains(got, "--config "+dgdrRunInputMountPath+"/baseline.json") ||
+		!strings.Contains(got, "--output-dir "+dgdrRunSnapshotPath+"/baseline") {
+		t.Fatalf("baseline args = %s", got)
+	}
+	var publisher *corev1.Container
+	for i := range job.Spec.Template.Spec.Containers {
+		if job.Spec.Template.Spec.Containers[i].Name != dgdrRunSweeperContainer {
+			publisher = &job.Spec.Template.Spec.Containers[i]
+		}
+	}
+	if publisher == nil || !strings.Contains(strings.Join(publisher.Args, " "), "--baseline-snapshot-dir "+dgdrRunSnapshotPath+"/baseline") {
+		t.Fatalf("publisher = %+v, want the baseline snapshot dir", publisher)
+	}
+	if err := validateDGDRRunJobExecution(job, run, configMap.Name, execution); err != nil {
+		t.Fatalf("validation error = %v, want the built Job accepted", err)
+	}
+	stripped := job.DeepCopy()
+	stripped.Spec.Template.Spec.InitContainers = nil
+	if err := validateDGDRRunJobExecution(stripped, run, configMap.Name, execution); err == nil {
+		t.Fatal("a Job without the baseline init container must be skew")
+	}
+	execution.Baseline = false
+	if err := validateDGDRRunJobExecution(job, run, configMap.Name, execution); err == nil {
+		t.Fatal("a baseline init container without a baseline input must be skew")
+	}
+}

@@ -66,6 +66,7 @@ const (
 	dgdrRunServiceAccountMountPath = "/var/run/secrets/kubernetes.io/serviceaccount"
 	dgdrRunPublisherBinary         = "/dgdr-run-publisher"
 	dgdrRunSweeperContainer        = "sweeper"
+	dgdrRunBaselineContainer       = "baseline"
 	dgdrRunPublisherContainer      = "publisher"
 	dgdrRunInputVolume             = "input"
 	dgdrRunSnapshotVolume          = "snapshot"
@@ -1017,6 +1018,7 @@ func (r *DynamoGraphDeploymentRunV1beta2Reconciler) reconcileInput(
 	}
 	if baselineContents != nil {
 		configMap.Data[dgdrRunBaselineInputKey] = string(baselineContents)
+		execution.Baseline = true
 	}
 	desired := configMap
 	configMap = &corev1.ConfigMap{Name: name, Namespace: run.Namespace}
@@ -1137,6 +1139,9 @@ type dgdrRunExecution struct {
 	DynamoVersion       string
 	ImagePullSecrets    []corev1.LocalObjectReference
 	Input               *runtime.RawExtension
+	// Baseline is set when the frozen input holds a recipe baseline input, which an init
+	// container evaluates before the search.
+	Baseline bool
 }
 
 func dgdrRunDynamoVersion(plannerImage, dynamoVersion string) (string, error) {
@@ -1234,6 +1239,7 @@ func dgdrRunExecutionFromConfigMap(configMap *corev1.ConfigMap) (dgdrRunExecutio
 	if err != nil {
 		return dgdrRunExecution{}, fmt.Errorf("decode data key %q: %w", dgdrRunInputKey, err)
 	}
+	execution.Baseline = configMap.Data[dgdrRunBaselineInputKey] != ""
 	return execution, nil
 }
 
@@ -1257,8 +1263,15 @@ func validateDGDRRunJobExecution(
 		(pod.ShareProcessNamespace != nil && *pod.ShareProcessNamespace) {
 		return errors.New("pod namespace isolation differs")
 	}
-	if len(pod.InitContainers) != 0 {
+	switch {
+	case !execution.Baseline && len(pod.InitContainers) != 0:
 		return errors.New("init containers are not allowed")
+	case execution.Baseline && (len(pod.InitContainers) != 1 || pod.InitContainers[0].Name != dgdrRunBaselineContainer):
+		return errors.New("baseline init container differs")
+	case execution.Baseline:
+		if err := validateDGDRRunPlannerContainer(&pod.InitContainers[0], run, execution, dgdrRunBaselineArgs(execution.SnapshotPath)); err != nil {
+			return fmt.Errorf("baseline: %w", err)
+		}
 	}
 	if err := validateDGDRRunPodSecurityContext(pod.SecurityContext, run); err != nil {
 		return err
@@ -1275,7 +1288,7 @@ func validateDGDRRunJobExecution(
 	if !found {
 		return errors.New("planner image identities differ")
 	}
-	if err := validateDGDRRunPlannerContainer(&planner, run, execution); err != nil {
+	if err := validateDGDRRunPlannerContainer(&planner, run, execution, dgdrRunSweeperArgs(execution.SnapshotPath)); err != nil {
 		return err
 	}
 	publisher, found := dgdrRunContainer(pod.Containers, dgdrRunPublisherContainer)
@@ -1298,6 +1311,7 @@ func validateDGDRRunPlannerContainer(
 	planner *corev1.Container,
 	run *nvidiacomv1beta2.DynamoGraphDeploymentRun,
 	execution dgdrRunExecution,
+	args []string,
 ) error {
 	if planner.Image != execution.PlannerImage || planner.ImagePullPolicy != execution.PlannerPullPolicy {
 		return errors.New("planner image identities differ")
@@ -1306,7 +1320,7 @@ func validateDGDRRunPlannerContainer(
 		return fmt.Errorf("planner security context differs: %w", err)
 	}
 	if !apiequality.Semantic.DeepEqual(planner.Command, dgdrRunSweeperCommand()) ||
-		!apiequality.Semantic.DeepEqual(planner.Args, dgdrRunSweeperArgs(execution.SnapshotPath)) {
+		!apiequality.Semantic.DeepEqual(planner.Args, args) {
 		return errors.New("planner command or arguments differ")
 	}
 	if len(planner.Env) != 0 || len(planner.EnvFrom) != 0 {
@@ -1333,7 +1347,7 @@ func validateDGDRRunPublisherContainer(
 		return fmt.Errorf("publisher security context differs: %w", err)
 	}
 	if !apiequality.Semantic.DeepEqual(publisher.Command, dgdrRunPublisherCommand()) ||
-		!apiequality.Semantic.DeepEqual(publisher.Args, dgdrRunPublisherArgs(run, execution.SnapshotPath)) {
+		!apiequality.Semantic.DeepEqual(publisher.Args, dgdrRunPublisherArgs(run, execution)) {
 		return errors.New("publisher command, arguments or identity differ")
 	}
 	if err := validateDGDRRunPublisherEnv(publisher.Env); err != nil {
@@ -1550,6 +1564,7 @@ func (r *DynamoGraphDeploymentRunV1beta2Reconciler) buildJob(
 					RestartPolicy:                corev1.RestartPolicyNever,
 					SecurityContext:              dgdrRunPodSecurityContext(run),
 					ImagePullSecrets:             append([]corev1.LocalObjectReference(nil), execution.ImagePullSecrets...),
+					InitContainers:               dgdrRunBaselineContainers(run, execution, sweeperSecurityContext),
 					Containers: []corev1.Container{
 						{
 							Name:            dgdrRunSweeperContainer,
@@ -1565,7 +1580,7 @@ func (r *DynamoGraphDeploymentRunV1beta2Reconciler) buildJob(
 							Image:           execution.PublisherImage,
 							ImagePullPolicy: execution.PublisherPullPolicy,
 							Command:         dgdrRunPublisherCommand(),
-							Args:            dgdrRunPublisherArgs(run, execution.SnapshotPath),
+							Args:            dgdrRunPublisherArgs(run, execution),
 							Env:             dgdrRunPublisherEnv(),
 							SecurityContext: dgdrRunContainerSecurityContext(),
 							VolumeMounts:    dgdrRunPublisherVolumeMounts(execution.SnapshotPath),
@@ -1584,26 +1599,64 @@ func dgdrRunSweeperCommand() []string {
 }
 
 func dgdrRunSweeperArgs(snapshotPath string) []string {
+	return dgdrRunRecommendArgs(dgdrRunInputPath, snapshotPath)
+}
+
+func dgdrRunRecommendArgs(inputPath, outputDir string) []string {
 	return []string{
 		"recommend", "--stack", "dynamo",
-		"--config", dgdrRunInputPath,
+		"--config", inputPath,
 		"--output", "dgdr_run",
-		"--output-dir", snapshotPath,
+		"--output-dir", outputDir,
 		"--overwrite",
 	}
+}
+
+// dgdrRunBaselineArgs evaluates the frozen recipe baseline into its own snapshot directory.
+func dgdrRunBaselineArgs(snapshotPath string) []string {
+	return dgdrRunRecommendArgs(dgdrRunInputMountPath+"/"+dgdrRunBaselineInputKey, dgdrRunBaselineSnapshotPath(snapshotPath))
+}
+
+func dgdrRunBaselineSnapshotPath(snapshotPath string) string {
+	return snapshotPath + "/" + dgdrRunBaselineSnapshotDir
+}
+
+// dgdrRunBaselineContainers is the init container that evaluates the recipe baseline before
+// the search and the publisher start, or nil without a baseline. It runs as the sweeper does.
+func dgdrRunBaselineContainers(
+	run *nvidiacomv1beta2.DynamoGraphDeploymentRun,
+	execution dgdrRunExecution,
+	security *corev1.SecurityContext,
+) []corev1.Container {
+	if !execution.Baseline {
+		return nil
+	}
+	return []corev1.Container{{
+		Name:            dgdrRunBaselineContainer,
+		Image:           execution.PlannerImage,
+		ImagePullPolicy: execution.PlannerPullPolicy,
+		Command:         dgdrRunSweeperCommand(),
+		Args:            dgdrRunBaselineArgs(execution.SnapshotPath),
+		SecurityContext: security.DeepCopy(),
+		VolumeMounts:    dgdrRunSweeperVolumeMounts(run, execution.SnapshotPath),
+	}}
 }
 
 func dgdrRunPublisherCommand() []string {
 	return []string{dgdrRunPublisherBinary}
 }
 
-func dgdrRunPublisherArgs(run *nvidiacomv1beta2.DynamoGraphDeploymentRun, snapshotPath string) []string {
-	return []string{
-		"--snapshot-dir", snapshotPath,
+func dgdrRunPublisherArgs(run *nvidiacomv1beta2.DynamoGraphDeploymentRun, execution dgdrRunExecution) []string {
+	args := []string{
+		"--snapshot-dir", execution.SnapshotPath,
 		"--run-name", run.Name,
 		"--run-uid", string(run.UID),
 		"--sweeper-container", dgdrRunSweeperContainer,
 	}
+	if execution.Baseline {
+		args = append(args, "--baseline-snapshot-dir", dgdrRunBaselineSnapshotPath(execution.SnapshotPath))
+	}
+	return args
 }
 
 func dgdrRunPublisherEnv() []corev1.EnvVar {

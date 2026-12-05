@@ -272,6 +272,11 @@ func buildRunStatusApply(namespace, runName, resourceVersion string, status RunS
 	if !status.LastProgress.IsZero() {
 		fields["lastProgressTime"] = status.LastProgress.UTC().Format(time.RFC3339)
 	}
+	if status.Baseline != nil {
+		if baseline, err := runtime.DefaultUnstructuredConverter.ToUnstructured(status.Baseline); err == nil {
+			fields["baseline"] = baseline
+		}
+	}
 	apply := &unstructured.Unstructured{Object: map[string]any{
 		"metadata": withResourceVersion(map[string]any{"namespace": namespace, "name": runName}, resourceVersion),
 		"status":   fields,

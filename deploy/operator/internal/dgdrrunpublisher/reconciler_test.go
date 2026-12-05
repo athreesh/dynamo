@@ -255,6 +255,7 @@ func (w *memWriter) UpdateRunStatus(ctx context.Context, resourceVersion string,
 	for _, name := range status.CandidateNames {
 		run.Status.CandidateRefs = append(run.Status.CandidateRefs, corev1.LocalObjectReference{Name: name})
 	}
+	run.Status.Baseline = status.Baseline.DeepCopy()
 	meta.RemoveStatusCondition(&run.Status.Conditions, v1beta2.DGDRRunConditionPublished)
 	if status.Publication != nil {
 		meta.SetStatusCondition(&run.Status.Conditions, *status.Publication)

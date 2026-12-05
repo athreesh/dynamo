@@ -172,6 +172,11 @@ type DynamoGraphDeploymentRunStatus struct {
 	// +optional
 	CandidateRefs []corev1.LocalObjectReference `json:"candidateRefs,omitempty"`
 
+	// Baseline is the evaluation of spec.baseline on the same workload, written by the
+	// publisher before Candidates appear. Absent without spec.baseline.
+	// +optional
+	Baseline *DGDRRunBaseline `json:"baseline,omitempty"`
+
 	// StartTime is when execution started.
 	// +optional
 	StartTime *metav1.Time `json:"startTime,omitempty"`
@@ -195,6 +200,29 @@ type DynamoGraphDeploymentRunStatus struct {
 	// +listType=map
 	// +listMapKey=type
 	Conditions []metav1.Condition `json:"conditions,omitempty"`
+}
+
+// DGDRRunBaseline is the recipe baseline's evaluation, comparable with Candidate status.
+type DGDRRunBaseline struct {
+	// Name is spec.baseline.name.
+	// +optional
+	Name string `json:"name,omitempty"`
+
+	// Parameters are the evaluated configuration, as on Candidates.
+	// +optional
+	// +kubebuilder:pruning:PreserveUnknownFields
+	// +kubebuilder:validation:Type=object
+	Parameters *runtime.RawExtension `json:"parameters,omitempty"`
+
+	// Metrics are the evaluation metrics, as on Candidates.
+	// +optional
+	// +kubebuilder:pruning:PreserveUnknownFields
+	// +kubebuilder:validation:Type=object
+	Metrics *runtime.RawExtension `json:"metrics,omitempty"`
+
+	// Message explains why the baseline has no evaluation, when it has none.
+	// +optional
+	Message string `json:"message,omitempty"`
 }
 
 // +kubebuilder:object:root=true

@@ -24,6 +24,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/ai-dynamo/dynamo/deploy/operator/api/v1beta2"
 	"github.com/ai-dynamo/dynamo/deploy/operator/internal/dgdcreconcile"
 	apiequality "k8s.io/apimachinery/pkg/api/equality"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -56,6 +57,8 @@ type RunStatus struct {
 	LastProgress   time.Time
 	CandidateNames []string
 	Publication    *metav1.Condition
+	// Baseline is the recipe baseline's evaluation, nil without spec.baseline.
+	Baseline *v1beta2.DGDRRunBaseline
 }
 
 // DesiredState is what one snapshot says should exist in the cluster.
@@ -176,5 +179,6 @@ func (desired RunStatus) NeedsUpdate(observed RunStatus) bool {
 		return true
 	}
 	return !slices.Equal(desired.CandidateNames, observed.CandidateNames) ||
-		!apiequality.Semantic.DeepEqual(desired.Publication, observed.Publication)
+		!apiequality.Semantic.DeepEqual(desired.Publication, observed.Publication) ||
+		!baselineEqual(desired.Baseline, observed.Baseline)
 }

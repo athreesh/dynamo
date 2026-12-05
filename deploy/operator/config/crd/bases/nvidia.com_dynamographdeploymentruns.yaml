@@ -532,6 +532,26 @@ spec:
                       type: object
                       x-kubernetes-preserve-unknown-fields: true
                   type: object
+                baseline:
+                  description: |-
+                    Baseline is the evaluation of spec.baseline on the same workload, written by the
+                    publisher before Candidates appear. Absent without spec.baseline.
+                  properties:
+                    message:
+                      description: Message explains why the baseline has no evaluation, when it has none.
+                      type: string
+                    metrics:
+                      description: Metrics are the evaluation metrics, as on Candidates.
+                      type: object
+                      x-kubernetes-preserve-unknown-fields: true
+                    name:
+                      description: Name is spec.baseline.name.
+                      type: string
+                    parameters:
+                      description: Parameters are the evaluated configuration, as on Candidates.
+                      type: object
+                      x-kubernetes-preserve-unknown-fields: true
+                  type: object
                 candidateRefs:
                   description: |-
                     CandidateRefs identifies the current bounded DGDC projection. List order

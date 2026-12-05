@@ -48,6 +48,7 @@ func run() int {
 	flag.StringVar(&cfg.RunName, "run-name", "", "name of the DynamoGraphDeploymentRun")
 	flag.StringVar(&cfg.RunUID, "run-uid", "", "UID of the DynamoGraphDeploymentRun this pod serves")
 	flag.StringVar(&cfg.SweeperContainer, "sweeper-container", "sweeper", "name of the Sweeper container in this pod")
+	flag.StringVar(&cfg.BaselineSnapshotDir, "baseline-snapshot-dir", "", "directory of the recipe baseline's snapshot, if any")
 	flag.DurationVar(&cfg.MinPollInterval, "poll-interval", time.Second, "snapshot check interval after a change")
 	flag.DurationVar(
 		&cfg.MaxPollInterval, "max-poll-interval", 5*time.Second,

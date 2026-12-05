@@ -85,6 +85,8 @@ type Reconciler struct {
 	RunUID           string
 	PodName          string
 	SweeperContainer string
+	// Baseline is the recipe baseline's evaluation, loaded once at start; nil without one.
+	Baseline *v1beta2.DGDRRunBaseline
 
 	Observer   *Observer
 	Store      *InputStore
@@ -163,6 +165,7 @@ func (r *Reconciler) reconcile(ctx context.Context) error {
 	}
 
 	desired := Desire(r.RunName, r.RunUID, input.Snapshot)
+	desired.Status.Baseline = withBaselineName(r.Baseline, &run)
 	if err := r.prepareCandidates(ctx, &run, &desired); err != nil {
 		if retryErr := r.retryOrFail(err); retryErr != nil {
 			// Report the blocked preparation without publishing unprepared references or losing progress.
@@ -371,7 +374,8 @@ func (r *Reconciler) observeWrites(run *v1beta2.DynamoGraphDeploymentRun, candid
 
 func runStatusEqual(left, right RunStatus) bool {
 	return left.Published == right.Published && left.LastProgress.Equal(right.LastProgress) &&
-		slices.Equal(left.CandidateNames, right.CandidateNames) && apiequality.Semantic.DeepEqual(left.Publication, right.Publication)
+		slices.Equal(left.CandidateNames, right.CandidateNames) && apiequality.Semantic.DeepEqual(left.Publication, right.Publication) &&
+		baselineEqual(left.Baseline, right.Baseline)
 }
 
 // publicationCondition preserves transition time on retries without mutating run, which must not be nil.
@@ -398,6 +402,7 @@ func observedStatus(run *v1beta2.DynamoGraphDeploymentRun) RunStatus {
 	for _, ref := range run.Status.CandidateRefs {
 		observed.CandidateNames = append(observed.CandidateNames, ref.Name)
 	}
+	observed.Baseline = run.Status.Baseline.DeepCopy()
 	return observed
 }
 
