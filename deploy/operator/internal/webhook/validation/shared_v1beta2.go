@@ -44,6 +44,16 @@ func (v *sharedValidation) validateNativeSearchInput(spec *nvidiacomv1beta2.Nati
 	if spec.AISim != nil {
 		allErrs = append(allErrs, validateAISimSpec(spec.AISim, fldPath.Child("aisim"))...)
 	}
+	if spec.Baseline != nil {
+		if recipe, err := aisimulate.BaselineRecipe(spec.Baseline); err != nil {
+			allErrs = append(allErrs, field.Invalid(fldPath.Child("baseline", "dgd"), "<recipe>", err.Error()))
+		} else if err := aisimulate.CheckBaselineModel(spec, recipe); err != nil {
+			allErrs = append(allErrs, field.Invalid(fldPath.Child("baseline", "dgd"), "<recipe>", err.Error()))
+		}
+		if theta := spec.Baseline.RopeTheta; theta != nil && !(*theta > 0) {
+			allErrs = append(allErrs, field.Invalid(fldPath.Child("baseline", "ropeTheta"), *theta, "must be positive"))
+		}
+	}
 	if spec.Overrides != nil {
 		allErrs = append(allErrs, v.validateOverridesSpecV1beta2(spec.Overrides, fldPath.Child("overrides"))...)
 	}
