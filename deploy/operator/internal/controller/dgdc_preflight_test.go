@@ -40,11 +40,14 @@ func preflightFactsWith(existing map[string]bool, maxGPUs int64) dgdcPreflightFa
 
 const efaLimits = `{"nvidia.com/gpu":"4","vpc.amazonaws.com/efa":"16"}`
 
-func TestDGDCPreflightPassesWithFabricAndReferences(t *testing.T) {
+func TestDGDCPreflightIsIncompleteWhenNothingFailsButChecksAreSkipped(t *testing.T) {
 	condition, err := dgdcPreflight(preflightSpec(t, efaLimits, ""), nil,
 		preflightFactsWith(map[string]bool{"PersistentVolumeClaim/model-cache": true}, 8))
-	if err != nil || condition.Status != metav1.ConditionTrue || condition.Reason != dgdcPreflightReasonPassed {
-		t.Fatalf("condition = %+v, err %v; want PreflightPassed (optional hf-token-secret ignored)", condition, err)
+	// Image and argument checks never run here, so a clean Candidate is Unknown, not True.
+	if err != nil || condition.Status != metav1.ConditionUnknown || condition.Reason != dgdcPreflightReasonIncomplete ||
+		!strings.Contains(condition.Message, "not checked: image pullability, engine argument parsing") ||
+		strings.Contains(condition.Message, "GPU fit") {
+		t.Fatalf("condition = %+v, err %v; want PreflightIncomplete listing only images and args (optional hf-token-secret ignored)", condition, err)
 	}
 }
 
@@ -82,9 +85,9 @@ func TestDGDCPreflightNotesUncheckedGPUsAndContextClamp(t *testing.T) {
 	condition, _ := dgdcPreflight(preflightSpec(t, efaLimits, ""),
 		map[string]string{dgdcContextClampAnnotation: "clamped to 40960"},
 		preflightFactsWith(map[string]bool{"PersistentVolumeClaim/model-cache": true}, 0))
-	if condition.Status != metav1.ConditionTrue ||
-		!strings.Contains(condition.Message, "GPU fit not checked") ||
+	if condition.Status != metav1.ConditionUnknown ||
+		!strings.Contains(condition.Message, "GPU fit (no visible node reports nvidia.com/gpu)") ||
 		!strings.Contains(condition.Message, "context clamped: clamped to 40960") {
-		t.Fatalf("condition = %+v, want passed with notes", condition)
+		t.Fatalf("condition = %+v, want incomplete with notes", condition)
 	}
 }

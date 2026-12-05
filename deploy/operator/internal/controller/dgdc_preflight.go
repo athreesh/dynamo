@@ -26,11 +26,14 @@ import (
 
 // DGDCConditionDeployable reports GPU-free preflight checks: whether the Candidate's DGD,
 // applied unchanged now, references only objects that exist, fits the cluster's GPU nodes,
-// and has an RDMA fabric for disaggregated KV transfer. It is re-evaluated periodically.
+// and has an RDMA fabric for disaggregated KV transfer. False names every failed check;
+// Unknown (PreflightIncomplete) means nothing failed but a required check could not run
+// (listed in the message); True means every check ran and passed. Re-evaluated periodically.
 const DGDCConditionDeployable = "Deployable"
 
 const (
 	dgdcPreflightReasonPassed          = "PreflightPassed"
+	dgdcPreflightReasonIncomplete      = "PreflightIncomplete"
 	dgdcPreflightReasonMissingRef      = "MissingReference"
 	dgdcPreflightReasonNoRDMA          = "NoRDMAForDisaggregatedKV"
 	dgdcPreflightReasonInsufficientGPU = "NoNodeFitsWorker"
@@ -67,6 +70,8 @@ func dgdcPreflight(spec map[string]any, annotations map[string]string, facts dgd
 	components, _ := spec["components"].([]any)
 	var problems []dgdcPreflightProblem
 	var notes []string
+	// Required checks this controller could not run; any of them keeps the result Unknown.
+	unchecked := []string{"image pullability", "engine argument parsing"}
 
 	refs := map[dgdcRef]bool{}
 	hasPrefill, hasDecode := false, false
@@ -139,7 +144,7 @@ func dgdcPreflight(spec map[string]any, annotations map[string]string, facts dgd
 	switch {
 	case maxWorkerGPUs == 0:
 	case facts.maxNodeGPUs == 0:
-		notes = append(notes, "GPU fit not checked: no visible node reports nvidia.com/gpu")
+		unchecked = append(unchecked, "GPU fit (no visible node reports nvidia.com/gpu)")
 	case maxWorkerGPUs > facts.maxNodeGPUs:
 		problems = append(problems, dgdcPreflightProblem{dgdcPreflightReasonInsufficientGPU, fmt.Sprintf(
 			"worker %s needs %d GPUs on one node but the largest node has %d allocatable",
@@ -148,9 +153,14 @@ func dgdcPreflight(spec map[string]any, annotations map[string]string, facts dgd
 	if clamp := annotations[dgdcContextClampAnnotation]; clamp != "" {
 		notes = append(notes, "context clamped: "+clamp)
 	}
-	notes = append(notes, "not checked here: image pullability, engine argument parsing")
+	notes = append(notes, "not checked: "+strings.Join(unchecked, ", "))
 
+	// True only when every required check ran and passed; skipped checks make the result
+	// Unknown (PreflightIncomplete) rather than an unearned pass.
 	condition := metav1.Condition{Type: DGDCConditionDeployable, Status: metav1.ConditionTrue, Reason: dgdcPreflightReasonPassed}
+	if len(unchecked) > 0 {
+		condition.Status, condition.Reason = metav1.ConditionUnknown, dgdcPreflightReasonIncomplete
+	}
 	var parts []string
 	if len(problems) > 0 {
 		condition.Status, condition.Reason = metav1.ConditionFalse, problems[0].reason
