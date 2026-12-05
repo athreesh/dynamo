@@ -297,6 +297,11 @@ def _native_context_window(model_name: Any) -> int | None:
         return None
 
 
+# Scaling types whose extended window is factor * original_max_position_embeddings and
+# that need no keys beyond these facts. vLLM rejects unknown types at worker start.
+_ROPE_WINDOW_TYPES = frozenset({"yarn", "linear", "dynamic"})
+
+
 def _rope_window(rope_parameters: Any) -> int | None:
     """Return factor * original_max_position_embeddings for usable RoPE facts.
 
@@ -308,7 +313,7 @@ def _rope_window(rope_parameters: Any) -> int | None:
     theta = rope_parameters.get("rope_theta")
     if isinstance(theta, bool) or not isinstance(theta, (int, float)) or theta <= 0:
         return None
-    if not rope_parameters.get("rope_type"):
+    if rope_parameters.get("rope_type") not in _ROPE_WINDOW_TYPES:
         return None
     factor = rope_parameters.get("factor")
     original = rope_parameters.get("original_max_position_embeddings")
@@ -366,8 +371,8 @@ def _fit_context_window(
         else:
             why = (
                 f"rope_parameters {rope_parameters!r} do not extend the window "
-                "(rope_type, factor, original_max_position_embeddings and "
-                "rope_theta are required)"
+                "(rope_type yarn, linear or dynamic, factor, "
+                "original_max_position_embeddings and rope_theta are required)"
             )
         reason = (
             f"context_length {context_length} exceeds the model's native window "

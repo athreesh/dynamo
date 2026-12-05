@@ -364,8 +364,9 @@ class DGDRRunOutputConfig(BaseModel):
 
             if _rope_window(self.rope_parameters) is None:
                 raise ValueError(
-                    "dgdr_run.rope_parameters needs rope_type, factor >= 1, "
-                    "integer original_max_position_embeddings and rope_theta"
+                    "dgdr_run.rope_parameters needs rope_type (yarn, linear or "
+                    "dynamic), factor >= 1, integer "
+                    "original_max_position_embeddings and rope_theta"
                 )
 
     def generation_options(

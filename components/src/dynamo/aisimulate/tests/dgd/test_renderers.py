@@ -737,6 +737,20 @@ def test_rope_facts_without_theta_clamp(monkeypatch) -> None:
     )
 
 
+@pytest.mark.parametrize("rope_type", ["yanr", 7, "longrope", None])
+def test_unsupported_rope_type_clamps(monkeypatch, rope_type) -> None:
+    dgd = _patched_context(
+        monkeypatch,
+        40960,
+        context_length=131072,
+        rope_parameters={**_YARN, "rope_type": rope_type},
+    )
+
+    args = _worker_args(dgd)
+    assert _arg(args, "--max-model-len") == "40960"
+    assert "--hf-overrides" not in args
+
+
 def test_hf_token_secret_reference_is_optional(monkeypatch) -> None:
     _stub_dgd_finalization(monkeypatch)
     manifest = """
