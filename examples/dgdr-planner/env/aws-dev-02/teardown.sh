@@ -3,6 +3,8 @@
 set -uo pipefail
 CONTEXT=${CONTEXT:-nv-prd-dgxc.teleport.sh-dynamo-aws-dev-02}; NS=${NS:-amaddipoti-dgdr-tryout}
 VCKUBE=${VCKUBE:-/tmp/vc-aws.kubeconfig}
+case ":${KUBECONFIG:-}:" in *":${VCKUBE:-/tmp/vc-aws.kubeconfig}:"*)
+  echo "KUBECONFIG points at the vcluster; run with the host kubeconfig (unset KUBECONFIG)" >&2; exit 1;; esac
 KUBECONFIG=$VCKUBE kubectl delete dgdr,dgd --all -A --wait=true --timeout=5m 2>/dev/null
 KUBECONFIG=$VCKUBE kubectl -n dgdr delete pvc model-cache --wait=true --timeout=2m 2>/dev/null
 KUBECONFIG=$VCKUBE kubectl delete pv dgdr-aws-model-cache --wait=true --timeout=2m 2>/dev/null
