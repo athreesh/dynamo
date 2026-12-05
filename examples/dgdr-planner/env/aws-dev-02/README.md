@@ -21,7 +21,7 @@ TAG=fork-<sha> ./install.sh
 KUBECONFIG=/tmp/vc-aws.kubeconfig kubectl apply -f search-aws.yaml
 ```
 
-The trace goes on PVC `dgdr/my-traces`. Uploads through the vcluster port-forward break on long
+The trace goes on PVC `dgdr/my-traces`: `./upload-trace.sh FILE`. Uploads through the vcluster port-forward break on long
 streams; create a ConfigMap from the file (`kubectl create`, not `apply`: the last-applied
 annotation exceeds 256 KiB) and copy it into the PVC with a one-shot pod.
 
