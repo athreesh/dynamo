@@ -58,7 +58,7 @@ const (
 	dgdrRunDynamoVersionKey        = "dynamo-version"
 	dgdrRunSnapshotPathKey         = "snapshot-path"
 	dgdrRunImagePullSecretsKey     = "image-pull-secrets.json"
-	dgdrRunBaselineInputKey        = "baseline.json"
+	dgdrRunBaselineInputKey        = "baseline.yaml"
 	dgdrRunBaselineSnapshotDir     = "baseline"
 	dgdrRunInputMountPath          = "/etc/aisimulate"
 	dgdrRunInputPath               = dgdrRunInputMountPath + "/" + dgdrRunInputKey
@@ -1269,7 +1269,7 @@ func validateDGDRRunJobExecution(
 	case execution.Baseline && (len(pod.InitContainers) != 1 || pod.InitContainers[0].Name != dgdrRunBaselineContainer):
 		return errors.New("baseline init container differs")
 	case execution.Baseline:
-		if err := validateDGDRRunPlannerContainer(&pod.InitContainers[0], run, execution, dgdrRunBaselineArgs(execution.SnapshotPath)); err != nil {
+		if err := validateDGDRRunPlannerContainer(&pod.InitContainers[0], run, execution, dgdrRunBaselineCommand(execution.SnapshotPath), dgdrRunBaselineArgs(execution.SnapshotPath)); err != nil {
 			return fmt.Errorf("baseline: %w", err)
 		}
 	}
@@ -1288,7 +1288,7 @@ func validateDGDRRunJobExecution(
 	if !found {
 		return errors.New("planner image identities differ")
 	}
-	if err := validateDGDRRunPlannerContainer(&planner, run, execution, dgdrRunSweeperArgs(execution.SnapshotPath)); err != nil {
+	if err := validateDGDRRunPlannerContainer(&planner, run, execution, dgdrRunSweeperCommand(), dgdrRunSweeperArgs(execution.SnapshotPath)); err != nil {
 		return err
 	}
 	publisher, found := dgdrRunContainer(pod.Containers, dgdrRunPublisherContainer)
@@ -1311,7 +1311,7 @@ func validateDGDRRunPlannerContainer(
 	planner *corev1.Container,
 	run *nvidiacomv1beta2.DynamoGraphDeploymentRun,
 	execution dgdrRunExecution,
-	args []string,
+	command, args []string,
 ) error {
 	if planner.Image != execution.PlannerImage || planner.ImagePullPolicy != execution.PlannerPullPolicy {
 		return errors.New("planner image identities differ")
@@ -1319,7 +1319,7 @@ func validateDGDRRunPlannerContainer(
 	if err := validateDGDRRunContainerSecurityContext(planner.SecurityContext, ptr.To[int64](1000)); err != nil {
 		return fmt.Errorf("planner security context differs: %w", err)
 	}
-	if !apiequality.Semantic.DeepEqual(planner.Command, dgdrRunSweeperCommand()) ||
+	if !apiequality.Semantic.DeepEqual(planner.Command, command) ||
 		!apiequality.Semantic.DeepEqual(planner.Args, args) {
 		return errors.New("planner command or arguments differ")
 	}
@@ -1617,6 +1617,16 @@ func dgdrRunBaselineArgs(snapshotPath string) []string {
 	return dgdrRunRecommendArgs(dgdrRunInputMountPath+"/"+dgdrRunBaselineInputKey, dgdrRunBaselineSnapshotPath(snapshotPath))
 }
 
+// dgdrRunBaselineCommand runs aisimulate with the baseline args and always exits 0, so a
+// recipe that cannot be evaluated does not fail the Run: a nonzero status is written to
+// <baseline dir>.exit-code (the image has no mkdir, and the baseline directory may not exist),
+// where the publisher reports it in status.baseline.
+func dgdrRunBaselineCommand(snapshotPath string) []string {
+	file := dgdrRunBaselineSnapshotPath(snapshotPath) + ".exit-code"
+	script := `aisimulate "$@"; rc=$?; if [ "$rc" -ne 0 ]; then echo "$rc" > "` + file + `"; fi; exit 0`
+	return []string{"/bin/sh", "-c", script, dgdrRunBaselineContainer}
+}
+
 func dgdrRunBaselineSnapshotPath(snapshotPath string) string {
 	return snapshotPath + "/" + dgdrRunBaselineSnapshotDir
 }
@@ -1635,7 +1645,7 @@ func dgdrRunBaselineContainers(
 		Name:            dgdrRunBaselineContainer,
 		Image:           execution.PlannerImage,
 		ImagePullPolicy: execution.PlannerPullPolicy,
-		Command:         dgdrRunSweeperCommand(),
+		Command:         dgdrRunBaselineCommand(execution.SnapshotPath),
 		Args:            dgdrRunBaselineArgs(execution.SnapshotPath),
 		SecurityContext: security.DeepCopy(),
 		VolumeMounts:    dgdrRunSweeperVolumeMounts(run, execution.SnapshotPath),

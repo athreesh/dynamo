@@ -7,6 +7,8 @@ package dgdrrunpublisher
 
 import (
 	"encoding/json"
+	"os"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
@@ -50,6 +52,16 @@ func TestLoadBaselineReportsWhyThereIsNone(t *testing.T) {
 				t.Fatalf("baseline = %+v, want message %q", baseline, tc.want)
 			}
 		})
+	}
+}
+
+func TestLoadBaselineReportsTheEvaluatorExitStatus(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "baseline")
+	if err := os.WriteFile(dir+BaselineExitCodeSuffix, []byte("3\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := LoadBaseline(dir).Message; !strings.Contains(got, "exited with status 3") {
+		t.Fatalf("message = %q", got)
 	}
 }
 

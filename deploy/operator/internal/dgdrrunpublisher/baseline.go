@@ -8,11 +8,18 @@ package dgdrrunpublisher
 import (
 	"encoding/json"
 	"os"
+	"path/filepath"
 	"reflect"
+	"strings"
 
 	"github.com/ai-dynamo/dynamo/deploy/operator/api/v1beta2"
 	"k8s.io/apimachinery/pkg/runtime"
 )
+
+// BaselineExitCodeSuffix names the file beside the baseline directory that holds the baseline
+// evaluation's nonzero exit status, written by the init container's wrapper so a failed
+// evaluation does not fail the Run.
+const BaselineExitCodeSuffix = ".exit-code"
 
 // LoadBaseline reads the recipe baseline's evaluation from the snapshot the baseline init
 // container wrote to dir before this container started. A missing, invalid or empty snapshot
@@ -20,6 +27,10 @@ import (
 func LoadBaseline(dir string) *v1beta2.DGDRRunBaseline {
 	data, err := os.ReadFile(SnapshotPath(dir))
 	if err != nil {
+		if code, readErr := os.ReadFile(filepath.Clean(dir) + BaselineExitCodeSuffix); readErr == nil {
+			return &v1beta2.DGDRRunBaseline{Message: boundDiagnostic("baseline evaluation exited with status " +
+				strings.TrimSpace(string(code)) + " and produced no snapshot; see the baseline container log")}
+		}
 		return &v1beta2.DGDRRunBaseline{Message: boundDiagnostic("baseline produced no snapshot: " + err.Error())}
 	}
 	snap, err := ParseSnapshot(data)

@@ -3545,9 +3545,12 @@ func TestDGDRRunJobEvaluatesTheBaselineBeforeTheSearch(t *testing.T) {
 	if len(inits) != 1 || inits[0].Name != dgdrRunBaselineContainer {
 		t.Fatalf("init containers = %v, want the baseline", inits)
 	}
-	if got := strings.Join(inits[0].Args, " "); !strings.Contains(got, "--config "+dgdrRunInputMountPath+"/baseline.json") ||
+	if got := strings.Join(inits[0].Args, " "); !strings.Contains(got, "--config "+dgdrRunInputMountPath+"/baseline.yaml") ||
 		!strings.Contains(got, "--output-dir "+dgdrRunSnapshotPath+"/baseline") {
 		t.Fatalf("baseline args = %s", got)
+	}
+	if cmd := inits[0].Command; len(cmd) != 4 || cmd[0] != "/bin/sh" || !strings.Contains(cmd[2], "exit 0") {
+		t.Fatalf("baseline command = %v, want a wrapper that never fails the Run", cmd)
 	}
 	var publisher *corev1.Container
 	for i := range job.Spec.Template.Spec.Containers {
