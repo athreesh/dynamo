@@ -41,6 +41,8 @@ spec:
         parallelism: 2
         candidate_timeout_seconds: 900
         seed: 1
+      optimization:
+        strict_sla: false   # a baseline is reported even when it misses the SLA
       engine:
         mode: disaggregated
         context_length: 131072
