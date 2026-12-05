@@ -21,6 +21,17 @@ TAG=fork-<sha> ./install.sh
 KUBECONFIG=/tmp/vc-aws.kubeconfig kubectl apply -f search-aws.yaml
 ```
 
+To score the AWS recipe as the baseline in the same Run (Run `status.baseline`, each Candidate's
+`status.delta`, the recipe's 131k context and YaRN on every Candidate), generate the Request from
+the search and the recipe file rather than editing YAML (Qwen3-32B's rope_theta is 1000000):
+
+```bash
+python3 ../../baseline_request.py search-aws.yaml \
+  ../../../../recipes/qwen3-32b/vllm/cloud-providers/deploy-aws-p5.48xlarge.yaml \
+  --name qwen-baseline-aws --rope-theta 1000000 > /tmp/qwen-baseline-aws.yaml
+KUBECONFIG=/tmp/vc-aws.kubeconfig kubectl create -f /tmp/qwen-baseline-aws.yaml
+```
+
 The trace goes on PVC `dgdr/my-traces`: `./upload-trace.sh FILE`. Uploads through the vcluster port-forward break on long
 streams; create a ConfigMap from the file (`kubectl create`, not `apply`: the last-applied
 annotation exceeds 256 KiB) and copy it into the PVC with a one-shot pod.
