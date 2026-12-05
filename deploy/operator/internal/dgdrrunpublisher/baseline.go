@@ -95,7 +95,8 @@ func rawEqual(left, right *runtime.RawExtension) bool {
 
 // CandidateDelta compares one Candidate with the baseline: metrics as candidate minus baseline
 // for every numeric metric both report, and top-level scalar parameters that differ as
-// {baseline, candidate}. Nested parameters are not compared. Nil without baseline metrics.
+// {baseline, candidate}. A parameter only one side has (decode_tp after a switch to aggregated)
+// lists only that side. Nested parameters are not compared. Nil without baseline metrics.
 func CandidateDelta(baseline *v1beta2.DGDRRunBaseline, parameters, metrics map[string]any) map[string]any {
 	if baseline == nil || baseline.Metrics == nil {
 		return nil
@@ -116,11 +117,30 @@ func CandidateDelta(baseline *v1beta2.DGDRRunBaseline, parameters, metrics map[s
 		}
 	}
 	parameterDelta := map[string]any{}
-	for key, value := range parameters {
-		base, present := baseParameters[key]
-		if isScalar(value) && isScalar(base) && present && !reflect.DeepEqual(normalizeScalar(value), normalizeScalar(base)) {
-			parameterDelta[key] = map[string]any{"baseline": base, "candidate": value}
+	keys := map[string]bool{}
+	for key := range parameters {
+		keys[key] = true
+	}
+	for key := range baseParameters {
+		keys[key] = true
+	}
+	for key := range keys {
+		value, inCandidate := parameters[key]
+		base, inBaseline := baseParameters[key]
+		if (inCandidate && !isScalar(value)) || (inBaseline && !isScalar(base)) {
+			continue
 		}
+		if inCandidate && inBaseline && reflect.DeepEqual(normalizeScalar(value), normalizeScalar(base)) {
+			continue
+		}
+		change := map[string]any{}
+		if inBaseline {
+			change["baseline"] = base
+		}
+		if inCandidate {
+			change["candidate"] = value
+		}
+		parameterDelta[key] = change
 	}
 	return map[string]any{"baseline": baseline.Name, "metrics": metricDelta, "parameters": parameterDelta}
 }

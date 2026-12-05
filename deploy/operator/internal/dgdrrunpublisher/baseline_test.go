@@ -117,15 +117,39 @@ func TestCandidateDeltaSubtractsMetricsAndListsChangedScalars(t *testing.T) {
 		map[string]any{"decode_tp": int64(2), "prefill_tp": 4.0, "backend": "vllm", "nested": map[string]any{"a": 2}, "only_candidate": 1},
 		map[string]any{"mean_ttft_ms": 400.0, "gpu_hours": int64(3), "label": "y", "only_candidate": 1.0})
 	want := map[string]any{
-		"baseline":   "recipe",
-		"metrics":    map[string]any{"mean_ttft_ms": -100.0, "gpu_hours": 1.0},
-		"parameters": map[string]any{"decode_tp": map[string]any{"baseline": 4.0, "candidate": int64(2)}},
+		"baseline": "recipe",
+		"metrics":  map[string]any{"mean_ttft_ms": -100.0, "gpu_hours": 1.0},
+		"parameters": map[string]any{
+			"decode_tp":      map[string]any{"baseline": 4.0, "candidate": int64(2)},
+			"only_candidate": map[string]any{"candidate": 1},
+		},
 	}
 	if !reflect.DeepEqual(delta, want) {
 		t.Fatalf("delta = %v\nwant    %v", delta, want)
 	}
 	if CandidateDelta(&v1beta2.DGDRRunBaseline{Message: "no point"}, nil, nil) != nil || CandidateDelta(nil, nil, nil) != nil {
 		t.Fatal("no baseline metrics means no delta")
+	}
+}
+
+func TestCandidateDeltaReportsTopologyAcrossAModeChange(t *testing.T) {
+	// The AWS recipe (1P1D, TP4) against an aggregated TP8 search Candidate (dgdr-e2e/u7a-candidates.json).
+	baseline := &v1beta2.DGDRRunBaseline{
+		Metrics:    &runtime.RawExtension{Raw: []byte(`{"gpu_hours":2}`)},
+		Parameters: &runtime.RawExtension{Raw: []byte(`{"deployment_mode":"disagg","prefill_tp":4,"decode_tp":4,"prefill_replicas":1,"decode_replicas":1}`)},
+	}
+	delta := CandidateDelta(baseline, map[string]any{"deployment_mode": "agg", "tp": 8.0, "replicas": 1.0}, map[string]any{"gpu_hours": 1.0})
+	want := map[string]any{
+		"deployment_mode":  map[string]any{"baseline": "disagg", "candidate": "agg"},
+		"tp":               map[string]any{"candidate": 8.0},
+		"replicas":         map[string]any{"candidate": 1.0},
+		"prefill_tp":       map[string]any{"baseline": 4.0},
+		"decode_tp":        map[string]any{"baseline": 4.0},
+		"prefill_replicas": map[string]any{"baseline": 1.0},
+		"decode_replicas":  map[string]any{"baseline": 1.0},
+	}
+	if got := delta["parameters"]; !reflect.DeepEqual(got, want) {
+		t.Fatalf("parameters = %v\nwant         %v", got, want)
 	}
 }
 
