@@ -13,7 +13,7 @@ HOST_KUBECONFIG=$(python3 -c 'import os, sys; print(os.pathsep.join(os.path.absp
 VCKUBE=${VCKUBE:-/tmp/vc-aws.kubeconfig}; PORT=${PORT:-8444}; REG=${REG:-ghcr.io/athreesh}
 
 helm repo add loft https://charts.loft.sh >/dev/null 2>&1 || true
-helm upgrade --install dgdr-aws loft/vcluster --version 0.38.0 -n "$NS" --kube-context "$CONTEXT" \
+helm upgrade --install dgdr-aws loft/vcluster --version 0.31.3 -n "$NS" --kube-context "$CONTEXT" \
   -f "$HERE/vcluster-values.yaml" --wait --timeout 10m
 
 # Reach the vcluster API through a restarting port-forward (tmux session vcaws).

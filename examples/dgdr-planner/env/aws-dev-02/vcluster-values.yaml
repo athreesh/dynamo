@@ -1,4 +1,9 @@
-# vcluster "dgdr-aws" in host namespace amaddipoti-dgdr-tryout on dynamo-aws-dev-02 (chart loft/vcluster 0.38.0).
+# vcluster "dgdr-aws" in host namespace amaddipoti-dgdr-tryout on dynamo-aws-dev-02 (chart loft/vcluster 0.31.3).
+# Pinned below 0.32: from 0.32 the syncer resizes host pods in place whenever host and virtual
+# container resources differ (hosts >= 1.35). This host's DGXC webhook sets every GPU container's
+# ephemeral-storage to GPUs x (request + 200Gi), which never equals the virtual request, so each
+# resize is rejected ("only cpu and memory resources are mutable"), the pod's status never syncs
+# back, and Dynamo discovery sees no ready workers.
 # Runs a nightly Dynamo platform (v1beta2 DGDR) without touching the host's operator or CRDs.
 controlPlane:
   distro:

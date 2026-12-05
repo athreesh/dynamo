@@ -5,7 +5,7 @@ operator (1.5.0-rc.9, DGDR up to v1beta1) and CRDs are never touched.
 
 | File | Purpose |
 |---|---|
-| `vcluster-values.yaml` | vcluster 0.38.0; syncs PVs so one static PV can reach the shared model cache |
+| `vcluster-values.yaml` | vcluster 0.31.3 (0.32+ fights the host's ephemeral-storage webhook; see the file); syncs PVs so one static PV can reach the shared model cache |
 | `model-cache.yaml` | Static read-only PV + PVC `dgdr/model-cache` on the host's shared FSx (`hub/models--Qwen--Qwen3-32B`) |
 | `platform-values.yaml` | This fork's platform chart; no etcd, NATS, Grove or KAI |
 | `Dockerfile.operator`, `Dockerfile.planner`, `build-images.sh` | Thin images: fork code on top of the `20261130-9f1f082` nightlies, pushed to `ghcr.io/athreesh` |
