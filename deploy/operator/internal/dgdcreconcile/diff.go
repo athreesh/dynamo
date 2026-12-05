@@ -57,6 +57,8 @@ type DesiredCandidate struct {
 	// DGDC status at creation.
 	Parameters map[string]any
 	Metrics    map[string]any
+	// Delta compares Parameters and Metrics with the Run's recipe baseline; nil without one.
+	Delta map[string]any
 	// Validity is the final publisher-owned outcome of override application and DGD dry-run.
 	Validity metav1.Condition
 }

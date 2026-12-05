@@ -106,3 +106,51 @@ func TestRunStatusApplyCarriesTheBaseline(t *testing.T) {
 		t.Fatalf("status.baseline = %v", got)
 	}
 }
+
+func TestCandidateDeltaSubtractsMetricsAndListsChangedScalars(t *testing.T) {
+	baseline := &v1beta2.DGDRRunBaseline{
+		Name:       "recipe",
+		Metrics:    &runtime.RawExtension{Raw: []byte(`{"mean_ttft_ms":500,"gpu_hours":2,"label":"x"}`)},
+		Parameters: &runtime.RawExtension{Raw: []byte(`{"decode_tp":4,"prefill_tp":4,"backend":"vllm","nested":{"a":1}}`)},
+	}
+	delta := CandidateDelta(baseline,
+		map[string]any{"decode_tp": int64(2), "prefill_tp": 4.0, "backend": "vllm", "nested": map[string]any{"a": 2}, "only_candidate": 1},
+		map[string]any{"mean_ttft_ms": 400.0, "gpu_hours": int64(3), "label": "y", "only_candidate": 1.0})
+	want := map[string]any{
+		"baseline":   "recipe",
+		"metrics":    map[string]any{"mean_ttft_ms": -100.0, "gpu_hours": 1.0},
+		"parameters": map[string]any{"decode_tp": map[string]any{"baseline": 4.0, "candidate": int64(2)}},
+	}
+	if !reflect.DeepEqual(delta, want) {
+		t.Fatalf("delta = %v\nwant    %v", delta, want)
+	}
+	if CandidateDelta(&v1beta2.DGDRRunBaseline{Message: "no point"}, nil, nil) != nil || CandidateDelta(nil, nil, nil) != nil {
+		t.Fatal("no baseline metrics means no delta")
+	}
+}
+
+func TestReconcileWritesEachCandidateDelta(t *testing.T) {
+	f := newFixture(t)
+	f.r.Baseline = &v1beta2.DGDRRunBaseline{Metrics: &runtime.RawExtension{Raw: []byte(`{"ttft_ms":500}`)}}
+	f.publish(snapshotJSON(t, PhaseRunning, cand{id: "a", metrics: map[string]any{"ttft_ms": 450.0}}))
+	f.mustReconcile()
+	var populated bool
+	for _, c := range f.w.populated {
+		if c.ID == "a" {
+			populated = true
+			if got := c.Delta["metrics"]; !reflect.DeepEqual(got, map[string]any{"ttft_ms": -50.0}) {
+				t.Fatalf("delta metrics = %v", got)
+			}
+		}
+	}
+	if !populated {
+		t.Fatal("candidate a was not populated")
+	}
+	apply, err := buildCandidateStatusApply("ns", "c", "1", f.w.populated[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := apply.Object["status"].(map[string]any)["delta"]; !ok {
+		t.Fatal("the status payload has no delta")
+	}
+}

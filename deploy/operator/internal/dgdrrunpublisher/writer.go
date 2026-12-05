@@ -233,9 +233,15 @@ func buildCandidateStatusApply(namespace, name, resourceVersion string, candidat
 	if err != nil {
 		return nil, err
 	}
+	status := map[string]any{"metrics": metrics, "parameters": parameters, "conditions": []any{validity}}
+	if candidate.Delta != nil {
+		if status["delta"], err = normalizeJSON(candidate.Delta); err != nil {
+			return nil, err
+		}
+	}
 	apply := &unstructured.Unstructured{Object: map[string]any{
 		"metadata": withResourceVersion(map[string]any{"namespace": namespace, "name": name}, resourceVersion),
-		"status":   map[string]any{"metrics": metrics, "parameters": parameters, "conditions": []any{validity}},
+		"status":   status,
 	}}
 	apply.SetGroupVersionKind(v1beta2.DynamoGraphDeploymentCandidateGVK)
 	return apply, nil

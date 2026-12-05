@@ -166,6 +166,9 @@ func (r *Reconciler) reconcile(ctx context.Context) error {
 
 	desired := Desire(r.RunName, r.RunUID, input.Snapshot)
 	desired.Status.Baseline = withBaselineName(r.Baseline, &run)
+	for i := range desired.Candidates {
+		desired.Candidates[i].Delta = CandidateDelta(desired.Status.Baseline, desired.Candidates[i].Parameters, desired.Candidates[i].Metrics)
+	}
 	if err := r.prepareCandidates(ctx, &run, &desired); err != nil {
 		if retryErr := r.retryOrFail(err); retryErr != nil {
 			// Report the blocked preparation without publishing unprepared references or losing progress.

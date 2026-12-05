@@ -68,9 +68,11 @@ type memWriter struct {
 	server map[string]bool
 	// failOn makes the named operation ("create", "populate", "status", "delete") fail;
 	// once, unless sticky.
-	failOn  map[string]error
-	sticky  bool
-	invalid map[string]bool
+	// populated records every candidate whose status was written.
+	populated []dgdcreconcile.DesiredCandidate
+	failOn    map[string]error
+	sticky    bool
+	invalid   map[string]bool
 }
 
 func (w *memWriter) fail(op string) error {
@@ -220,6 +222,7 @@ func (w *memWriter) PopulateStatus(ctx context.Context, name, resourceVersion st
 	}
 	w.populateVersions[name] = resourceVersion
 	w.server[name] = true
+	w.populated = append(w.populated, candidate)
 	if w.lag {
 		return nil
 	}

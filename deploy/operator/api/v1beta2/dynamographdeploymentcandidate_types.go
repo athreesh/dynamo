@@ -40,6 +40,11 @@ type DynamoGraphDeploymentCandidateStatus struct {
 	// +kubebuilder:validation:Type=object
 	Metrics *runtime.RawExtension `json:"metrics,omitempty"`
 
+	// Delta compares this point with the Run's recipe baseline. Absent without a baseline or
+	// when the baseline produced no point.
+	// +optional
+	Delta *DGDCDelta `json:"delta,omitempty"`
+
 	// Conditions records the final Valid result for the Candidate's DGD:
 	// - Valid=True, ValidationSucceeded: atomic override application and strict server-side
 	//   dry-run succeeded; the API object is structurally valid and passed admission at checking time.
@@ -54,6 +59,25 @@ type DynamoGraphDeploymentCandidateStatus struct {
 	// +listType=map
 	// +listMapKey=type
 	Conditions []metav1.Condition `json:"conditions,omitempty"`
+}
+
+// DGDCDelta is how a Candidate differs from the Run's recipe baseline.
+type DGDCDelta struct {
+	// Baseline is the Run's spec.baseline.name.
+	// +optional
+	Baseline string `json:"baseline,omitempty"`
+
+	// Metrics are this Candidate's value minus the baseline's, for each numeric metric both report.
+	// +optional
+	// +kubebuilder:pruning:PreserveUnknownFields
+	// +kubebuilder:validation:Type=object
+	Metrics *runtime.RawExtension `json:"metrics,omitempty"`
+
+	// Parameters are the top-level scalar parameters that differ, each as {baseline, candidate}.
+	// +optional
+	// +kubebuilder:pruning:PreserveUnknownFields
+	// +kubebuilder:validation:Type=object
+	Parameters *runtime.RawExtension `json:"parameters,omitempty"`
 }
 
 // +kubebuilder:object:root=true

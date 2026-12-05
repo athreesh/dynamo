@@ -92,3 +92,63 @@ func rawEqual(left, right *runtime.RawExtension) bool {
 	}
 	return reflect.DeepEqual(decode(left), decode(right))
 }
+
+// CandidateDelta compares one Candidate with the baseline: metrics as candidate minus baseline
+// for every numeric metric both report, and top-level scalar parameters that differ as
+// {baseline, candidate}. Nested parameters are not compared. Nil without baseline metrics.
+func CandidateDelta(baseline *v1beta2.DGDRRunBaseline, parameters, metrics map[string]any) map[string]any {
+	if baseline == nil || baseline.Metrics == nil {
+		return nil
+	}
+	var baseMetrics, baseParameters map[string]any
+	if json.Unmarshal(baseline.Metrics.Raw, &baseMetrics) != nil {
+		return nil
+	}
+	if baseline.Parameters != nil && json.Unmarshal(baseline.Parameters.Raw, &baseParameters) != nil {
+		return nil
+	}
+	metricDelta := map[string]any{}
+	for key, value := range metrics {
+		candidate, ok := asFloat(value)
+		base, baseOK := asFloat(baseMetrics[key])
+		if ok && baseOK {
+			metricDelta[key] = candidate - base
+		}
+	}
+	parameterDelta := map[string]any{}
+	for key, value := range parameters {
+		base, present := baseParameters[key]
+		if isScalar(value) && isScalar(base) && present && !reflect.DeepEqual(normalizeScalar(value), normalizeScalar(base)) {
+			parameterDelta[key] = map[string]any{"baseline": base, "candidate": value}
+		}
+	}
+	return map[string]any{"baseline": baseline.Name, "metrics": metricDelta, "parameters": parameterDelta}
+}
+
+func asFloat(value any) (float64, bool) {
+	switch v := value.(type) {
+	case float64:
+		return v, true
+	case int:
+		return float64(v), true
+	case int64:
+		return float64(v), true
+	}
+	return 0, false
+}
+
+func isScalar(value any) bool {
+	switch value.(type) {
+	case map[string]any, []any:
+		return false
+	}
+	return true
+}
+
+// normalizeScalar makes 4 and 4.0 equal: the snapshot and the API may decode numbers differently.
+func normalizeScalar(value any) any {
+	if f, ok := asFloat(value); ok {
+		return f
+	}
+	return value
+}
