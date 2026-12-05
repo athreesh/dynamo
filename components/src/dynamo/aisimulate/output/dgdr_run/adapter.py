@@ -248,6 +248,9 @@ class DGDRRunOutputConfig(BaseModel):
     runtime_version_override: str | None = None
     # Platform cluster profile (operator-owned); merged into every Candidate DGD.
     cluster_profile: dict[str, Any] | None = None
+    # Model RoPE facts supplied by the Request (spec.aisim.inputOverrides.dgdr_run), e.g. from
+    # the model's recipe; let Candidates beyond the native window render --hf-overrides.
+    rope_parameters: dict[str, Any] | None = None
     # Standalone callers can continue supplying the node width directly; when both are
     # present, the explicit value wins without consulting the candidate's system spec.
     num_gpus_per_node: int | None = Field(default=None, gt=0)
@@ -339,6 +342,7 @@ class DGDRRunOutputConfig(BaseModel):
             namespace=self.namespace,
             num_gpus_per_node=num_gpus_per_node,
             cluster_profile=self.cluster_profile,
+            rope_parameters=self.rope_parameters,
         )
 
     def validate_generation_options(self, backend: str) -> None:
@@ -355,6 +359,14 @@ class DGDRRunOutputConfig(BaseModel):
             )
 
             validate_cluster_profile(self.cluster_profile)
+        if self.rope_parameters is not None:
+            from dynamo.aisimulate.output.dgd.renderers.base import _rope_window
+
+            if _rope_window(self.rope_parameters) is None:
+                raise ValueError(
+                    "dgdr_run.rope_parameters needs rope_type, factor >= 1, "
+                    "integer original_max_position_embeddings and rope_theta"
+                )
 
     def generation_options(
         self,

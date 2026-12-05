@@ -1939,3 +1939,35 @@ def test_materialization_retry_and_terminal_policy(
         assert snapshot["run"]["error"] == "CandidateMaterializationError"
         assert "cannot render candidate-0" in snapshot["run"]["message"]
         assert len(snapshot["run"]["message"]) <= adapter_module._MAX_ERROR_MESSAGE
+
+
+_QWEN3_YARN = {
+    "rope_type": "yarn",
+    "factor": 4.0,
+    "original_max_position_embeddings": 32768,
+    "rope_theta": 1000000,
+}
+
+
+def _rope_config(rope_parameters) -> DGDRRunOutputConfig:
+    return DGDRRunOutputConfig(
+        name="sweep",
+        runtime_image="nvcr.io/nvidia/ai-dynamo/vllm-runtime:1.2.3",
+        num_gpus_per_node=8,
+        max_candidates=1,
+        rope_parameters=rope_parameters,
+    )
+
+
+def test_request_rope_parameters_reach_generation_options() -> None:
+    config = _rope_config(_QWEN3_YARN)
+
+    config.validate_generation_options("vllm")
+    assert config.generation_options("vllm").rope_parameters == _QWEN3_YARN
+
+
+def test_incomplete_request_rope_parameters_fail_before_search() -> None:
+    legacy = {k: v for k, v in _QWEN3_YARN.items() if k != "rope_theta"}
+
+    with pytest.raises(ValueError, match="rope_parameters needs"):
+        _rope_config(legacy).validate_generation_options("vllm")

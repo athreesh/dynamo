@@ -606,7 +606,7 @@ _YARN = {
 }
 
 
-def _patched_context(monkeypatch, native, **candidate_config) -> dict:
+def _patched_context(monkeypatch, native, options=None, **candidate_config) -> dict:
     from dynamo.profiler.utils import model_info
 
     _stub_dgd_finalization(monkeypatch)
@@ -614,7 +614,7 @@ def _patched_context(monkeypatch, native, **candidate_config) -> dict:
     patched = base_module.patch_dgd_manifest(
         _DENSE_CAPTURE_MANIFEST.format(sizes="1 2 4"),
         _candidate(model_name="Qwen/Qwen3-32B", **candidate_config),
-        _options(),
+        options or _options(),
         dgd_name="sweeper-dgd",
     )
     return yaml.safe_load(patched)
@@ -692,6 +692,35 @@ def test_unknown_native_window_uses_complete_rope_facts(monkeypatch) -> None:
         "rope_parameters": _YARN,
         "max_position_embeddings": 131072,
     }
+
+
+def test_request_rope_facts_apply_to_candidates(monkeypatch) -> None:
+    dgd = _patched_context(
+        monkeypatch,
+        40960,
+        options=_options(rope_parameters=_YARN),
+        context_length=131072,
+    )
+
+    args = _worker_args(dgd)
+    assert _arg(args, "--max-model-len") == "131072"
+    assert json.loads(_arg(args, "--hf-overrides"))["rope_parameters"] == _YARN
+
+
+def test_candidate_rope_facts_win_over_request_facts(monkeypatch) -> None:
+    doubled = {**_YARN, "factor": 2.0}
+    dgd = _patched_context(
+        monkeypatch,
+        40960,
+        options=_options(rope_parameters=doubled),
+        context_length=131072,
+        rope_parameters=_YARN,
+    )
+
+    assert (
+        json.loads(_arg(_worker_args(dgd), "--hf-overrides"))["rope_parameters"]
+        == _YARN
+    )
 
 
 def test_rope_facts_without_theta_clamp(monkeypatch) -> None:

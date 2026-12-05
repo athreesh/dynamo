@@ -67,6 +67,9 @@ class DGDGenerationOptions:
     namespace: str | None = None
     # Platform-owned cluster settings merged into every rendered DGD (cluster_profile.py).
     cluster_profile: dict[str, Any] | None = None
+    # Model RoPE facts from the Request (rope_type, factor, original_max_position_embeddings,
+    # rope_theta); used when a Candidate's context exceeds the model's native window.
+    rope_parameters: dict[str, Any] | None = None
 
     def __post_init__(self) -> None:
         if not self.runtime_image.strip():
@@ -200,7 +203,11 @@ def _apply_router_config(dgd: dict[str, Any], candidate: CandidateLike) -> None:
         container["env"] = env
 
 
-def _apply_context_length(dgd: dict[str, Any], candidate: CandidateLike) -> None:
+def _apply_context_length(
+    dgd: dict[str, Any],
+    candidate: CandidateLike,
+    request_rope_parameters: dict[str, Any] | None = None,
+) -> None:
     """Preserve the engine context limit used to evaluate the Candidate."""
     context_length = candidate.config.get("context_length")
     if context_length is None:
@@ -230,7 +237,9 @@ def _apply_context_length(dgd: dict[str, Any], candidate: CandidateLike) -> None
         set_unique_argument_value,
     )
 
-    context_length, hf_overrides = _fit_context_window(dgd, candidate, context_length)
+    context_length, hf_overrides = _fit_context_window(
+        dgd, candidate, context_length, request_rope_parameters
+    )
 
     found_worker = False
     for component in dgd.get("spec", {}).get("components", []):
@@ -313,7 +322,10 @@ def _rope_window(rope_parameters: Any) -> int | None:
 
 
 def _fit_context_window(
-    dgd: dict[str, Any], candidate: CandidateLike, context_length: int
+    dgd: dict[str, Any],
+    candidate: CandidateLike,
+    context_length: int,
+    request_rope_parameters: dict[str, Any] | None = None,
 ) -> tuple[int, dict[str, Any] | None]:
     """Keep context_length servable by the model.
 
@@ -322,7 +334,8 @@ def _fit_context_window(
     the Request or recipe) passed as ``--hf-overrides``; without them the length is clamped to
     the native window and the reason is recorded on the DGD.
     """
-    rope_parameters = candidate.config.get("rope_parameters")
+    # A Candidate's own facts win; otherwise the Request's model facts apply.
+    rope_parameters = candidate.config.get("rope_parameters") or request_rope_parameters
     rope_window = _rope_window(rope_parameters)
     native = _native_context_window(candidate.config.get("model_name"))
     if native is None and rope_window is not None:
@@ -483,7 +496,7 @@ def patch_dgd_manifest(
         ) from exc
 
     _apply_router_config(dgd, candidate)
-    _apply_context_length(dgd, candidate)
+    _apply_context_length(dgd, candidate, options.rope_parameters)
     _drop_dense_capture_sizes(dgd, candidate)
     _make_hf_token_optional(dgd)
     if options.cluster_profile:
