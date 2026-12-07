@@ -329,6 +329,7 @@ func TestNativeV1Beta2SpecFields(t *testing.T) {
 		"Rerun",
 		"Overrides",
 		"Baseline",
+		"Planner",
 	}
 	if !reflect.DeepEqual(gotNative, wantNative) {
 		t.Fatalf("native search input fields = %v, want %v", gotNative, wantNative)

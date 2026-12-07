@@ -54,6 +54,9 @@ func (v *sharedValidation) validateNativeSearchInput(spec *nvidiacomv1beta2.Nati
 			allErrs = append(allErrs, field.Invalid(fldPath.Child("baseline", "ropeTheta"), *theta, "must be positive"))
 		}
 	}
+	if _, err := aisimulate.PlannerOutput(spec, ""); err != nil {
+		allErrs = append(allErrs, field.Invalid(fldPath.Child("planner", "config"), "<config>", err.Error()))
+	}
 	if spec.Overrides != nil {
 		allErrs = append(allErrs, v.validateOverridesSpecV1beta2(spec.Overrides, fldPath.Child("overrides"))...)
 	}
@@ -178,6 +181,7 @@ func validateAISimSpec(
 		"namespace",
 		"num_gpus_per_node",
 		"pareto_objectives",
+		"planner",
 		"runtime_image",
 		"runtime_version_override",
 		"snapshot_dir",

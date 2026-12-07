@@ -1717,7 +1717,7 @@ func TestDGDRRunInputResolvesRuntimeVersion(t *testing.T) {
 			if tt.wantErr {
 				return
 			}
-			input, _, err := dgdrRunInput(dgdrRunForTest(t, map[string]any{}), runtimeImage, version)
+			input, _, err := dgdrRunInput(dgdrRunForTest(t, map[string]any{}), runtimeImage, version, "example.com/dynamo-planner:fork")
 			if err != nil {
 				t.Fatalf("lower input: %v", err)
 			}
@@ -1776,7 +1776,7 @@ func TestDGDRRunInputIsParetoFollowsEffectiveTarget(t *testing.T) {
 			run.Spec.AISim = &nvidiacomv1beta2.AISimSpec{InputOverrides: &runtime.RawExtension{Raw: raw}}
 
 			t.Log("Lower the effective input through the real lowering/merge path")
-			input, _, err := dgdrRunInput(run, "example.com/dynamo-planner:1.7.0", "1.7.0")
+			input, _, err := dgdrRunInput(run, "example.com/dynamo-planner:1.7.0", "1.7.0", "example.com/dynamo-planner:fork")
 			if err != nil {
 				t.Fatalf("dgdrRunInput: %v", err)
 			}
@@ -2210,7 +2210,7 @@ func TestDGDRRunInputLetsOverridesReplaceOrDeleteTheTypedTraceSource(t *testing.
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Log("Lower a trace Run whose overrides name the traffic the trace lowers")
-			input, _, err := dgdrRunInput(dgdrRunWithTraceForTest(t, tt.overrides), "example.com/dynamo-planner:1.2.3", "1.2.3")
+			input, _, err := dgdrRunInput(dgdrRunWithTraceForTest(t, tt.overrides), "example.com/dynamo-planner:1.2.3", "1.2.3", "example.com/dynamo-planner:fork")
 			if err != nil {
 				t.Fatalf("lower input: %v", err)
 			}
@@ -3493,7 +3493,7 @@ func TestDGDRRunInputBaselineHasOwnSnapshotAndOneCandidate(t *testing.T) {
 		"args":["--tensor-parallel-size","2","--max-model-len","65536",
 			"--hf-overrides","{\"rope_scaling\":{\"rope_type\":\"yarn\",\"factor\":2.0,\"original_max_position_embeddings\":32768}}"]}}}}}}`
 	run.Spec.Baseline = &nvidiacomv1beta2.BaselineSpec{DGD: &runtime.RawExtension{Raw: []byte(recipe)}, RopeTheta: ptr.To(1e6)}
-	input, baseline, err := dgdrRunInput(run, "example.com/dynamo-planner:1.7.0", "1.7.0")
+	input, baseline, err := dgdrRunInput(run, "example.com/dynamo-planner:1.7.0", "1.7.0", "example.com/dynamo-planner:fork")
 	if err != nil {
 		t.Fatalf("lower input: %v", err)
 	}
@@ -3517,7 +3517,7 @@ func TestDGDRRunInputBaselineHasOwnSnapshotAndOneCandidate(t *testing.T) {
 	if got, _, _ := unstructured.NestedFieldNoCopy(baseline, "engine", "workers", "aggregated", "parallelism", "tensor"); got != int64(2) {
 		t.Fatalf("baseline tensor = %v", got)
 	}
-	if _, _, err := dgdrRunInput(dgdrRunForTest(t, map[string]any{}), "example.com/dynamo-planner:1.7.0", "1.7.0"); err != nil {
+	if _, _, err := dgdrRunInput(dgdrRunForTest(t, map[string]any{}), "example.com/dynamo-planner:1.7.0", "1.7.0", "example.com/dynamo-planner:fork"); err != nil {
 		t.Fatalf("no baseline: %v", err)
 	}
 }
@@ -3572,5 +3572,28 @@ func TestDGDRRunJobEvaluatesTheBaselineBeforeTheSearch(t *testing.T) {
 	execution.Baseline = false
 	if err := validateDGDRRunJobExecution(job, run, configMap.Name, execution); err == nil {
 		t.Fatal("a baseline init container without a baseline input must be skew")
+	}
+}
+
+func TestDGDRRunInputCarriesThePlannerWithTheOperatorImage(t *testing.T) {
+	run := dgdrRunForTest(t, map[string]any{})
+	run.Spec.Planner = &nvidiacomv1beta2.PlannerSpec{Config: &runtime.RawExtension{Raw: []byte(`{"enable_load_scaling":true}`)}}
+	input, _, err := dgdrRunInput(run, "example.com/dynamo-planner-nightly:1.7.0", "1.7.0", "example.com/dynamo-planner:fork")
+	if err != nil {
+		t.Fatalf("lower input: %v", err)
+	}
+	planner, found, _ := unstructured.NestedMap(input, "dgdr_run", "planner")
+	if !found || planner["image"] != "example.com/dynamo-planner:fork" {
+		t.Fatalf("dgdr_run.planner = %v", planner)
+	}
+	if config, _ := planner["config"].(map[string]any); config["enable_load_scaling"] != true {
+		t.Fatalf("planner config = %v", planner["config"])
+	}
+	plain, _, err := dgdrRunInput(dgdrRunForTest(t, map[string]any{}), "example.com/dynamo-planner-nightly:1.7.0", "1.7.0", "example.com/dynamo-planner:fork")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, found, _ := unstructured.NestedMap(plain, "dgdr_run", "planner"); found {
+		t.Fatal("a Run without spec.planner must not get a planner")
 	}
 }

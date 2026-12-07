@@ -959,7 +959,7 @@ func (r *DynamoGraphDeploymentRunV1beta2Reconciler) reconcileInput(
 		return dgdrRunExecution{}, err
 	}
 
-	input, baseline, err := dgdrRunInput(run, execution.RuntimeImageSource, execution.DynamoVersion)
+	input, baseline, err := dgdrRunInput(run, execution.RuntimeImageSource, execution.DynamoVersion, execution.PlannerImage)
 	if err != nil {
 		return dgdrRunExecution{}, &dgdrRunPermanentExecutionError{cause: err}
 	}
@@ -1069,6 +1069,7 @@ func dgdrRunInput(
 	run *nvidiacomv1beta2.DynamoGraphDeploymentRun,
 	runtimeImageSource string,
 	dynamoVersion string,
+	plannerImage string,
 ) (map[string]any, map[string]any, error) {
 	if run.Spec.Recommendation == nil || run.Spec.Recommendation.MaxCandidates < 1 {
 		return nil, nil, errors.New("spec.recommendation.maxCandidates must be defaulted before the Run is created")
@@ -1109,6 +1110,13 @@ func dgdrRunInput(
 	}
 	if run.Spec.Hardware != nil && run.Spec.Hardware.NumGPUsPerNode != nil {
 		reserved["num_gpus_per_node"] = int64(*run.Spec.Hardware.NumGPUsPerNode)
+	}
+	planner, err := aisimulate.PlannerOutput(&run.Spec.NativeSearchInput, plannerImage)
+	if err != nil {
+		return nil, nil, err
+	}
+	if planner != nil {
+		reserved["planner"] = planner
 	}
 	for key, value := range reserved {
 		if err := unstructured.SetNestedField(input, value, "dgdr_run", key); err != nil {

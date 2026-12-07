@@ -10281,6 +10281,17 @@ spec:
                       x-kubernetes-embedded-resource: true
                       x-kubernetes-preserve-unknown-fields: true
                   type: object
+                planner:
+                  description: Planner adds a Planner to every Candidate, so a Candidate deploys with autoscaling as is.
+                  properties:
+                    config:
+                      description: |-
+                        Config holds PlannerConfig fields (dynamo.planner). Each Candidate fills environment,
+                        backend, mode and model_name; spec.objective.sla fills ttft_ms and itl_ms and
+                        spec.hardware.gpu.budget fills max_gpu_budget, unless set here. Unknown fields fail the Run.
+                      type: object
+                      x-kubernetes-preserve-unknown-fields: true
+                  type: object
                 recommendation:
                   description: Recommendation controls bounded projection into DGDC resources.
                   properties:

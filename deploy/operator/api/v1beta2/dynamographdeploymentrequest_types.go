@@ -508,6 +508,24 @@ type NativeSearchInput struct {
 	// Baseline names a recipe deployment to evaluate on the same workload before the search.
 	// +optional
 	Baseline *BaselineSpec `json:"baseline,omitempty"`
+
+	// Planner adds a Planner to every Candidate, so a Candidate deploys with autoscaling as is.
+	// +optional
+	Planner *PlannerSpec `json:"planner,omitempty"`
+}
+
+// PlannerSpec configures the Planner that every Candidate carries. The Candidate gets a Planner
+// component running the operator's planner image with this config inline, and its workers
+// get scalingAdapter (unless the config sets advisory).
+type PlannerSpec struct {
+	// Config holds PlannerConfig fields (dynamo.planner). Each Candidate fills environment,
+	// backend, mode and model_name; spec.objective.sla fills ttft_ms and itl_ms and
+	// spec.hardware.gpu.budget fills max_gpu_budget, unless set here. Unknown fields fail the Run.
+	// +optional
+	// +kubebuilder:pruning:PreserveUnknownFields
+	// +kubebuilder:validation:Schemaless
+	// +kubebuilder:validation:Type=object
+	Config *runtime.RawExtension `json:"config,omitempty"`
 }
 
 // DynamoGraphDeploymentRequestNativeSpec contains the native v1beta2 request fields.
