@@ -29,3 +29,8 @@ workers:
   - {name: shm, mountPath: /dev/shm}
 vllm:
   kvConnectorExtraConfig: {backends: [LIBFABRIC]}
+planner:
+  # One TP4 replica from scale-up to Ready on a node without the image cached (aws-tp4 report:
+  # 4 m 16 s pull + 40 s weights from FSx + ~2.5 min compile/graph capture ≈ 9 min). Candidate
+  # Planners size scale-ups with it and raise it to what they observe.
+  scaleUpLeadSeconds: 540

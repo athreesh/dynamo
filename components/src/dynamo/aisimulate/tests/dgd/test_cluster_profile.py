@@ -8,7 +8,11 @@ from types import SimpleNamespace
 import pytest
 import yaml
 
-from dynamo.aisimulate.output.dgd.cluster_profile import apply_cluster_profile
+from dynamo.aisimulate.output.dgd.cluster_profile import (
+    ClusterProfileError,
+    apply_cluster_profile,
+    validate_cluster_profile,
+)
 from dynamo.aisimulate.output.dgd.renderers import base as base_module
 from dynamo.aisimulate.output.dgd.renderers.base import (
     CandidateMaterializationError,
@@ -203,3 +207,39 @@ def test_patch_manifest_applies_profile_and_rejects_bad_ones(monkeypatch) -> Non
         render({"fabric": {}})
     with pytest.raises(CandidateMaterializationError, match="resourcesPerGpu value"):
         render({"workers": {"resourcesPerGpu": {"limits": {"memory": "1.5Gi"}}}})
+
+
+def test_profile_lead_time_reaches_the_planner_unless_the_request_sets_it(
+    monkeypatch,
+) -> None:
+    monkeypatch.setattr(base_module, "_materialize_dgd", lambda dgd, **_kwargs: dgd)
+    candidate = SimpleNamespace(
+        config={"backend": "vllm", "backend_version": "0.20.1", "model_name": "m"}
+    )
+    profile = {**_PROFILE, "planner": {"scaleUpLeadSeconds": 540}}
+
+    def planner_args(config):
+        options = DGDGenerationOptions(
+            runtime_image="nvcr.io/nvidia/ai-dynamo/vllm-runtime:1.5.0",
+            num_gpus_per_node=8,
+            cluster_profile=profile,
+            planner={"image": "planner:1", "config": config},
+        )
+        rendered = yaml.safe_load(
+            base_module.patch_dgd_manifest(
+                yaml.safe_dump(_dgd()), candidate, options, dgd_name="sweeper-dgd"
+            )
+        )
+        args = _main(_components(rendered)["Planner"])["args"]
+        return json.loads(args[1])
+
+    assert planner_args({})["scale_up_lead_seconds"] == 540
+    assert planner_args({"scale_up_lead_seconds": 60})["scale_up_lead_seconds"] == 60
+
+
+@pytest.mark.parametrize(
+    "planner", [{"scaleUpLeadSeconds": -1}, {"scaleUpLeadSeconds": "9m"}, {"x": 1}]
+)
+def test_bad_planner_section_is_rejected(planner) -> None:
+    with pytest.raises(ClusterProfileError, match="planner"):
+        validate_cluster_profile({"planner": planner})

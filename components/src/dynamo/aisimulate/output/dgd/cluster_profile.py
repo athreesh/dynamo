@@ -17,6 +17,9 @@ Shape (all sections optional)::
     workers:   # worker, prefill and decode components; same fields as ``all``
     vllm:
       kvConnectorExtraConfig: {...}   # merged into --kv-transfer-config
+    planner:
+      scaleUpLeadSeconds: 540   # measured pull + load + init of one replica; the
+                                # default scale_up_lead_seconds of Candidate Planners
 
 Merging only adds: values the Candidate already sets (its GPU count, an env var,
 a volume of the same name) win, so a profile cannot change what was evaluated.
@@ -54,7 +57,7 @@ def validate_cluster_profile(profile: Any) -> dict[str, Any]:
     """Return the profile after checking its shape."""
     if not isinstance(profile, dict):
         raise ClusterProfileError("cluster profile must be an object")
-    unknown = set(profile) - {"all", "workers", "vllm"}
+    unknown = set(profile) - {"all", "workers", "vllm", "planner"}
     if unknown:
         raise ClusterProfileError(
             f"unknown cluster profile sections: {sorted(unknown)}"
@@ -80,7 +83,23 @@ def validate_cluster_profile(profile: Any) -> dict[str, Any]:
         raise ClusterProfileError(
             "cluster profile vllm.kvConnectorExtraConfig must be an object"
         )
+    planner = profile.get("planner", {})
+    if not isinstance(planner, dict) or set(planner) - {"scaleUpLeadSeconds"}:
+        raise ClusterProfileError(
+            "cluster profile planner must be an object with scaleUpLeadSeconds only"
+        )
+    lead = planner.get("scaleUpLeadSeconds", 0)
+    if isinstance(lead, bool) or not isinstance(lead, (int, float)) or lead < 0:
+        raise ClusterProfileError(
+            "cluster profile planner.scaleUpLeadSeconds must be a number >= 0"
+        )
     return profile
+
+
+def planner_defaults(profile: dict[str, Any] | None) -> dict[str, Any]:
+    """PlannerConfig defaults the cluster profile supplies to every Candidate."""
+    lead = ((profile or {}).get("planner") or {}).get("scaleUpLeadSeconds")
+    return {} if lead is None else {"scale_up_lead_seconds": lead}
 
 
 def _add_named(items: list | None, additions: list, key: str) -> list:

@@ -510,8 +510,20 @@ def patch_dgd_manifest(
     if options.planner:
         from dynamo.aisimulate.output.dgd.planner import PlannerError, apply_planner
 
+        planner = options.planner
+        if options.cluster_profile:
+            from dynamo.aisimulate.output.dgd.cluster_profile import (
+                planner_defaults,
+            )
+
+            # The cluster's measured scale-up time; the Request's value wins.
+            config = {
+                **planner_defaults(options.cluster_profile),
+                **(planner.get("config") or {}),
+            }
+            planner = {**planner, "config": config}
         try:
-            apply_planner(dgd, options.planner, candidate.config)
+            apply_planner(dgd, planner, candidate.config)
         except PlannerError as exc:
             raise CandidateMaterializationError(
                 f"cannot add the Planner: {exc}"
