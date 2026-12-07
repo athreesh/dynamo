@@ -37,13 +37,9 @@ def validate_planner(planner: Any) -> dict[str, Any]:
     return planner
 
 
-def check_planner_config(planner: Mapping[str, Any]) -> None:
-    """Validate the Request's PlannerConfig fields once, before any Candidate exists."""
-    from pydantic import ValidationError
-
+def _check_keys(config: Mapping[str, Any]) -> None:
     from dynamo.planner.config.planner_config import PlannerConfig
 
-    config = planner.get("config") or {}
     known = set(PlannerConfig.model_fields) | {
         f.alias for f in PlannerConfig.model_fields.values() if f.alias
     }
@@ -51,10 +47,32 @@ def check_planner_config(planner: Mapping[str, Any]) -> None:
     if unknown:
         # PlannerConfig ignores unknown keys, so a misspelled field would silently do nothing.
         raise PlannerError(f"unknown planner config fields: {', '.join(unknown)}")
-    try:
-        PlannerConfig.model_validate({"environment": "kubernetes", **config})
-    except ValidationError as exc:
-        raise PlannerError(f"invalid planner config: {exc}") from exc
+
+
+def check_planner_config(planner: Mapping[str, Any]) -> None:
+    """Validate the Request's PlannerConfig fields once, before any Candidate exists.
+
+    Some settings depend on the mode (load thresholds for prefill exist only in disagg).
+    Without an explicit mode the Candidate's mode is not known yet, so the config must
+    be valid for at least one mode a Candidate can have; each Candidate is checked
+    against its own mode later."""
+    from pydantic import ValidationError
+
+    from dynamo.planner.config.planner_config import PlannerConfig
+
+    config = planner.get("config") or {}
+    _check_keys(config)
+    modes = [config["mode"]] if "mode" in config else ["agg", "disagg"]
+    errors = []
+    for mode in modes:
+        try:
+            PlannerConfig.model_validate(
+                {"environment": "kubernetes", "mode": mode, **config}
+            )
+            return
+        except ValidationError as exc:
+            errors.append(f"{mode}: {exc}")
+    raise PlannerError(f"invalid planner config: {'; '.join(errors)}")
 
 
 def _mode(components: list[Any]) -> str:
@@ -76,7 +94,7 @@ def planner_config(
         fields["backend"] = candidate["backend"]
     if candidate.get("model_name"):
         fields["model_name"] = candidate["model_name"]
-    check_planner_config(planner)
+    _check_keys(planner.get("config") or {})
     fields.update(planner.get("config") or {})
     if fields["mode"] != mode:
         raise PlannerError(

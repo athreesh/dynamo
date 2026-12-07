@@ -10,6 +10,7 @@ import yaml
 from dynamo.aisimulate.output.dgd.planner import (
     PlannerError,
     apply_planner,
+    check_planner_config,
     validate_planner,
 )
 from dynamo.aisimulate.output.dgd.renderers import base as base_module
@@ -126,6 +127,40 @@ def test_advisory_planner_does_not_scale_workers() -> None:
 def test_rejects(planner: dict, dgd: dict, match: str) -> None:
     with pytest.raises(PlannerError, match=match):
         apply_planner(dgd, planner, _CANDIDATE)
+
+
+_DECODE_ONLY_LOAD = {
+    "optimization_target": "load",
+    "decode_scale_up_kv_rate": 90,
+    "decode_scale_down_kv_rate": 50,
+}
+
+
+def test_decode_only_load_policy_passes_when_the_mode_is_inferred() -> None:
+    # S026: without a mode the Request check must not assume disagg; an aggregated
+    # Candidate has no prefill pool, so prefill thresholds are not required.
+    planner = {"image": _IMAGE, "config": dict(_DECODE_ONLY_LOAD)}
+    check_planner_config(planner)
+
+    dgd = _dgd(("worker", "worker"))
+    apply_planner(dgd, planner, _CANDIDATE)
+    assert _planner_config(dgd)["mode"] == "agg"
+
+
+def test_decode_only_load_policy_fails_the_disaggregated_candidate() -> None:
+    planner = {"image": _IMAGE, "config": dict(_DECODE_ONLY_LOAD)}
+    with pytest.raises(PlannerError, match="prefill_scale_up_queue_tokens"):
+        apply_planner(
+            dgd=_dgd(("p", "prefill"), ("d", "decode")),
+            planner=planner,
+            candidate=_CANDIDATE,
+        )
+
+
+def test_request_check_uses_an_explicit_mode() -> None:
+    planner = {"image": _IMAGE, "config": {**_DECODE_ONLY_LOAD, "mode": "disagg"}}
+    with pytest.raises(PlannerError, match="disagg: "):
+        check_planner_config(planner)
 
 
 def test_validate_planner_accepts_image_only() -> None:
