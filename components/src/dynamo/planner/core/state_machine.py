@@ -609,19 +609,31 @@ class PlannerScalingState(LoadScalingMixin, ThroughputScalingMixin):
         self._pending_num_d = counts.pending_num_decode
 
     def _observe_scale_up_time(self, counts: WorkerCounts) -> None:
-        """Time each verified startup from its first pending tick until it
-        ends with more Ready replicas (a cancelled startup is not timed)."""
+        """Time each verified startup from its first pending tick until the
+        pool settles with more Ready replicas (a cancelled startup is not
+        timed). A tick that cannot verify the startup, while the pool is still
+        scaling, keeps the timer running (S038)."""
         now = self._clock_now_s
         if now is None:
             return
-        for pool, pending, ready in (
-            ("prefill", counts.pending_num_prefill, counts.ready_num_prefill),
-            ("decode", counts.pending_num_decode, counts.ready_num_decode),
+        for pool, pending, ready, scaling in (
+            (
+                "prefill",
+                counts.pending_num_prefill,
+                counts.ready_num_prefill,
+                counts.prefill_scaling_in_progress,
+            ),
+            (
+                "decode",
+                counts.pending_num_decode,
+                counts.ready_num_decode,
+                counts.decode_scaling_in_progress,
+            ),
         ):
             start = self._startup_since.get(pool)
             if pending and start is None:
                 self._startup_since[pool] = (now, ready or 0)
-            elif not pending and start is not None:
+            elif not pending and not scaling and start is not None:
                 del self._startup_since[pool]
                 since, ready_before = start
                 if (ready or 0) <= ready_before:

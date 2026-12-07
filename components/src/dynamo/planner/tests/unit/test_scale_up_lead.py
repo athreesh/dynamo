@@ -82,6 +82,27 @@ def test_observed_scale_up_raises_the_lead_time():
     assert _decide(state, [12000.0]) == 4
 
 
+def test_unverified_tick_does_not_restart_the_timer():
+    # S038: a new DGD generation (the other pool's write) hides pending for
+    # a tick while the pool is still scaling.
+    state = _state()
+    for now, ready, pending, scaling in (
+        (100.0, 1, 1, True),
+        (430.0, 1, 0, True),
+        (445.0, 1, 1, True),
+        (640.0, 2, 0, False),
+    ):
+        state.observe_clock(now)
+        state.observe_worker_counts(
+            WorkerCounts(
+                ready_num_decode=ready,
+                decode_scaling_in_progress=scaling,
+                pending_num_decode=pending,
+            )
+        )
+    assert state._scale_up_lead_s() == 540.0
+
+
 def test_cancelled_startup_is_not_timed():
     state = _state()
     state.observe_clock(0.0)
