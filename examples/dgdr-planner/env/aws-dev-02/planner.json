@@ -1,0 +1,5 @@
+{
+  "enable_throughput_scaling": false,
+  "enable_load_scaling": true,
+  "min_endpoint": 1
+}

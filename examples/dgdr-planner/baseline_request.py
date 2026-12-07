@@ -14,9 +14,12 @@ the recipe's context window.
   kubectl create --dry-run=server -f request.yaml && kubectl create -f request.yaml
 
 --rope-theta is needed when the recipe's --hf-overrides sets rope_scaling without rope_theta
-(read it from the model's config.json). Needs only PyYAML.
+(read it from the model's config.json). --planner FILE (JSON with PlannerConfig fields) adds
+spec.planner, so every Candidate carries a Planner and deploys with autoscaling as is.
+Needs only PyYAML.
 """
 import argparse
+import json
 import sys
 
 import yaml
@@ -34,7 +37,7 @@ def recipe_dgd(path):
     return {"apiVersion": dgd["apiVersion"], "kind": dgd["kind"], "spec": dgd["spec"]}
 
 
-def build(search, dgd, name, baseline_name, rope_theta):
+def build(search, dgd, name, baseline_name, rope_theta, planner=None):
     if search.get("kind") != "DynamoGraphDeploymentRequest":
         sys.exit("the search file is not a DynamoGraphDeploymentRequest")
     request = dict(search)
@@ -46,6 +49,10 @@ def build(search, dgd, name, baseline_name, rope_theta):
     if rope_theta is not None:
         baseline["ropeTheta"] = rope_theta
     spec["baseline"] = baseline
+    if planner is not None:
+        if not isinstance(planner, dict):
+            sys.exit("--planner must hold a JSON object of PlannerConfig fields")
+        spec["planner"] = {"config": planner}
     request["spec"] = spec
     return request
 
@@ -65,11 +72,23 @@ def main(argv=None):
     parser.add_argument(
         "--rope-theta", type=float, help="rope_theta when the recipe omits it"
     )
+    parser.add_argument(
+        "--planner", help="JSON file with PlannerConfig fields; adds spec.planner"
+    )
     args = parser.parse_args(argv)
     with open(args.search) as f:
         search = yaml.safe_load(f)
+    planner = None
+    if args.planner:
+        with open(args.planner) as f:
+            planner = json.load(f)
     request = build(
-        search, recipe_dgd(args.recipe), args.name, args.baseline_name, args.rope_theta
+        search,
+        recipe_dgd(args.recipe),
+        args.name,
+        args.baseline_name,
+        args.rope_theta,
+        planner,
     )
     yaml.safe_dump(request, sys.stdout, sort_keys=False)
 
