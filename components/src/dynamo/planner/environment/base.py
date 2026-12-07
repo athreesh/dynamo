@@ -421,6 +421,9 @@ class PlannerEnvironmentImpl(PlannerEnvironment):
         ):
             fields += _MDC_IDENTITY_FIELDS
             component_state.info.identity_unverified = False
+        elif fresh.identity_unverified:
+            # The stored identity is still a guess; keep refreshing it.
+            component_state.info.identity_unverified = True
         for field_name in fields:
             fresh_val = getattr(fresh, field_name)
             if (

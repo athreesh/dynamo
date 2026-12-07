@@ -417,8 +417,11 @@ def test_worker_info_refresh_takes_endpoint_only_from_worker_metadata(
     assert state.decode.info.endpoint == expected_endpoint
 
 
-def test_unverified_limits_do_not_end_identity_discovery():
-    # S027: limits read without pods/list must not stop the refresh that
+# S027: the stored record already carries unbound limits. S029: it is an empty
+# fallback created before any registration appeared.
+@pytest.mark.parametrize("stored_has_limits", [True, False])
+def test_unverified_limits_do_not_end_identity_discovery(stored_has_limits):
+    # Limits read without pods/list must not stop the refresh that
     # replaces the fallback endpoint once Pod access is granted.
     controller = _controller()
     fallback = WorkerInfo(
@@ -433,9 +436,14 @@ def test_unverified_limits_do_not_end_identity_discovery():
     )
     environment = _agg_environment(controller)
     state = environment.deployment_state()
-    state.decode.info = WorkerInfo(**{**fallback.__dict__})
+    state.decode.info = (
+        WorkerInfo(**{**fallback.__dict__})
+        if stored_has_limits
+        else WorkerInfo(k8s_name="worker", component_name="custom", endpoint="generate")
+    )
 
     environment._refresh_worker_info()
+    assert state.decode.info.max_num_batched_tokens == 8192
     assert state.decode.info.endpoint == "generate"
     assert state.decode.info.identity_unverified
 
