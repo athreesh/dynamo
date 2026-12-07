@@ -1,0 +1,92 @@
+{
+ "agg": {
+  "config": {
+   "attention_backend": null,
+   "attention_dp": 1,
+   "backend": "vllm",
+   "backend_version": "0.32.0",
+   "comm_quant_mode": null,
+   "database_mode": "SILICON",
+   "dcp": null,
+   "decoder_replay": false,
+   "enable_eplb": false,
+   "enable_shared_layer": null,
+   "estimation_mode": "op_level",
+   "estimator_config": {
+    "correction": {
+     "enabled": true,
+     "factor_bounds": {
+      "max": 2,
+      "min": 0.5
+     },
+     "feature_space": "legacy_workload",
+     "max_batch_size": 512,
+     "max_kv_tokens": 2000000,
+     "max_num_tokens": 8192,
+     "min_observations": 5,
+     "sampling": {
+      "bins_per_axis": [
+       4,
+       4
+      ],
+      "max_observations": 64
+     }
+    },
+    "features": {
+     "attention_kv_weight": 1,
+     "ffn_token_weight": 1,
+     "prefill_attention_pair_weight": 1
+    },
+    "fpm_interpolation": {
+     "method": "sol"
+    },
+    "fpm_regression": {
+     "fit": {
+      "kind": "standardized_nnls",
+      "rebuild_interval": null,
+      "singular_ridge_scale": 1e-09
+     },
+     "min_observations": 5,
+     "sampling": {
+      "bins_per_axis": [
+       4,
+       4
+      ],
+      "max_observations": 64
+     }
+    },
+    "op_level": {}
+   },
+   "fallback_policy": "deny",
+   "fmha_quant_mode": null,
+   "fpm_fmha_quant_mode": null,
+   "fpm_profile": null,
+   "gemm_quant_mode": null,
+   "kv_block_size": 64,
+   "kvcache_quant_mode": null,
+   "model": "Qwen/Qwen3-32B",
+   "moe_backend": null,
+   "moe_ep_size": null,
+   "moe_kernel_source": null,
+   "moe_quant_mode": null,
+   "moe_tp_size": null,
+   "nextn": 0,
+   "pp": 1,
+   "speculation": null,
+   "strict_provenance": false,
+   "system": "h100_sxm",
+   "systems_paths": [
+    "/opt/dynamo/venv/lib/python3.13/site-packages/aisim_core/systems"
+   ],
+   "tp": 4,
+   "transfer_policy": [
+    "xshape",
+    "xquant",
+    "xprofile",
+    "xop"
+   ],
+   "wideep_num_slots": null,
+   "worker_type": "aggregated"
+  }
+ }
+}

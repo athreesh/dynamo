@@ -1,7 +1,9 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
+import copy
 import json
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -11,6 +13,7 @@ from dynamo.aisimulate.output.dgd.planner import (
     PlannerError,
     apply_planner,
     check_planner_config,
+    planner_config,
     validate_planner,
 )
 from dynamo.aisimulate.output.dgd.renderers import base as base_module
@@ -161,6 +164,91 @@ def test_request_check_uses_an_explicit_mode() -> None:
     planner = {"image": _IMAGE, "config": {**_DECODE_ONLY_LOAD, "mode": "disagg"}}
     with pytest.raises(PlannerError, match="disagg: "):
         check_planner_config(planner)
+
+
+_ESTIMATORS = json.loads(
+    (
+        Path(__file__).parent
+        / "testdata"
+        / "forward_pass_estimators_qwen3_32b_agg.json"
+    ).read_text()
+)
+
+
+def _seeded_candidate(*roles: str) -> dict:
+    agg = _ESTIMATORS["agg"]["config"]
+    return {
+        **_CANDIDATE,
+        "forward_pass_estimators": {
+            role: {"config": copy.deepcopy(agg)} for role in roles
+        },
+    }
+
+
+def test_aggregated_candidate_seeds_the_planner_perf_model() -> None:
+    fields = planner_config({"image": _IMAGE}, _seeded_candidate("agg"), "agg")
+
+    [entry] = fields["ais_perf_model"]
+    assert entry["worker_type"] == "aggregated"
+    assert "systems_paths" not in entry
+    assert (entry["model"], entry["system"], entry["tp"]) == (
+        "Qwen/Qwen3-32B",
+        "h100_sxm",
+        4,
+    )
+
+
+def test_disaggregated_candidate_seeds_both_roles() -> None:
+    dgd = _dgd(("prefill", "prefill"), ("decode", "decode"))
+    apply_planner(dgd, {"image": _IMAGE}, _seeded_candidate("prefill", "decode"))
+
+    entries = _planner_config(dgd)["ais_perf_model"]
+    assert [e["worker_type"] for e in entries] == ["prefill", "decode"]
+
+
+def test_request_perf_model_replaces_the_seed() -> None:
+    own = [{**_ESTIMATORS["agg"]["config"], "worker_type": "aggregated", "tp": 4}]
+    own[0].pop("systems_paths")
+    fields = planner_config(
+        {"image": _IMAGE, "config": {"ais_perf_model": own}},
+        _seeded_candidate("agg"),
+        "agg",
+    )
+    assert fields["ais_perf_model"] == own
+
+
+def test_seeded_planner_is_ready_before_any_observation() -> None:
+    pytest.importorskip("aisim_core")
+    from dynamo.planner.config.planner_config import PlannerConfig
+    from dynamo.planner.core.perf_model.ais_adapter import PlannerEnginePerfModel
+    from dynamo.planner.core.types import EngineCapabilities
+
+    fields = planner_config(
+        {"image": _IMAGE, "config": {"optimization_target": "sla"}},
+        _seeded_candidate("agg"),
+        "agg",
+    )
+    # Limits as the u8 worker registered them (Qwen3-32B TP4, H100).
+    caps = EngineCapabilities(
+        num_gpu=4,
+        max_num_batched_tokens=8192,
+        max_num_seqs=512,
+        max_kv_tokens=862208,
+        context_length=131072,
+        kv_cache_block_size=64,
+    )
+    model = PlannerEnginePerfModel(
+        worker_type="aggregated",
+        config=PlannerConfig.model_validate(fields),
+        capabilities=caps,
+    )
+    diagnostics = model._engine_diagnostics()
+    assert diagnostics["readiness"] == "ready"
+    assert diagnostics["retained_observations"] == 0
+
+
+def test_candidate_without_estimators_is_not_seeded() -> None:
+    assert "ais_perf_model" not in planner_config({"image": _IMAGE}, _CANDIDATE, "agg")
 
 
 def test_validate_planner_accepts_image_only() -> None:

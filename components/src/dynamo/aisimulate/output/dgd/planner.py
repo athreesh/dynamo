@@ -75,6 +75,37 @@ def check_planner_config(planner: Mapping[str, Any]) -> None:
     raise PlannerError(f"invalid planner config: {'; '.join(errors)}")
 
 
+# Candidate role keys of forward_pass_estimators -> Planner worker types.
+_ESTIMATOR_WORKER_TYPES = {
+    "agg": "aggregated",
+    "prefill": "prefill",
+    "decode": "decode",
+}
+
+
+def seeded_perf_model(candidate: Mapping[str, Any]) -> list[dict[str, Any]] | None:
+    """The Candidate's simulated perf model as a Planner ``ais_perf_model``.
+
+    The search scored the Candidate with one forward-pass estimator per worker
+    role; giving the Planner the same configs lets its first decision use them
+    instead of waiting for live samples. ``systems_paths`` is dropped: it names
+    folders of the search image, and the Planner image resolves its own.
+    """
+    estimators = candidate.get("forward_pass_estimators")
+    if not isinstance(estimators, Mapping):
+        return None
+    entries = []
+    for role, worker_type in _ESTIMATOR_WORKER_TYPES.items():
+        estimator = estimators.get(role)
+        config = estimator.get("config") if isinstance(estimator, Mapping) else None
+        if not isinstance(config, Mapping):
+            continue
+        entry = {k: v for k, v in config.items() if k != "systems_paths"}
+        entry["worker_type"] = worker_type
+        entries.append(entry)
+    return entries or None
+
+
 def _mode(components: list[Any]) -> str:
     types = {c.get("type") for c in components if isinstance(c, dict)}
     return "disagg" if {"prefill", "decode"} <= types else "agg"
@@ -83,8 +114,9 @@ def _mode(components: list[Any]) -> str:
 def planner_config(
     planner: Mapping[str, Any], candidate: Mapping[str, Any], mode: str
 ) -> dict[str, Any]:
-    """The Planner's config for one Candidate: its backend, mode and model, then the Request's
-    fields. A Request mode that disagrees with the Candidate is an error."""
+    """The Planner's config for one Candidate: its backend, mode, model and simulated perf
+    model, then the Request's fields. A Request mode that disagrees with the Candidate is an
+    error."""
     from pydantic import ValidationError
 
     from dynamo.planner.config.planner_config import PlannerConfig
@@ -95,6 +127,10 @@ def planner_config(
     if candidate.get("model_name"):
         fields["model_name"] = candidate["model_name"]
     _check_keys(planner.get("config") or {})
+    seeded = seeded_perf_model(candidate)
+    if seeded is not None:
+        fields["ais_perf_model"] = seeded
+    # A Request's own ais_perf_model replaces the Candidate's.
     fields.update(planner.get("config") or {})
     if fields["mode"] != mode:
         raise PlannerError(
