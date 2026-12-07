@@ -128,3 +128,29 @@ def test_lead_sized_step_needs_a_gpu_ceiling(budget, expected):
     state = _state(600.0, budget)
     desired = _decide(state, [120000.0])
     assert state._budget_clamp(desired, 4, 1) == expected
+
+
+def test_a_pool_is_timed_without_its_peers_startup():
+    # S040: the connector reports one deployment-wide scaling flag. Prefill
+    # starts at 100 and is Ready at 200; decode stays pending until it is
+    # cancelled at 1000.
+    state = _state()
+    for now, p_ready, p_pending, d_pending, d_ready in (
+        (100.0, 1, 1, 0, 1),
+        (180.0, 1, 1, 1, 1),
+        (200.0, 2, 0, 1, 1),
+        (1000.0, 2, 0, 0, 1),
+    ):
+        state.observe_clock(now)
+        scaling = bool(p_pending or d_pending)
+        state.observe_worker_counts(
+            WorkerCounts(
+                ready_num_prefill=p_ready,
+                pending_num_prefill=p_pending,
+                prefill_scaling_in_progress=scaling,
+                ready_num_decode=d_ready,
+                pending_num_decode=d_pending,
+                decode_scaling_in_progress=scaling,
+            )
+        )
+    assert state._scale_up_lead_s() == 100.0
