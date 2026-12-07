@@ -1337,6 +1337,20 @@ class KubernetesConnector(PlannerConnector):
             if plan.current_replicas != plan.target.desired_replicas
         ]
 
+        # A startup the last inventory saw fed the GPU budget at its target
+        # then. If that target has moved since, even on a DGD that is Ready
+        # now, an increase elsewhere was budgeted against stale state (S036).
+        if any(
+            plan.target.desired_replicas > plan.current_replicas for plan in mutations
+        ) and not self._pending_targets_propagated(
+            deployment, getattr(self, "_inventory_targets", {})
+        ):
+            logger.info(
+                "Holding scale-up: a starting component's target changed since "
+                "the inventory this decision used"
+            )
+            return
+
         startup_reduction = False
         reducing = any(
             plan.target.desired_replicas < plan.current_replicas for plan in plans

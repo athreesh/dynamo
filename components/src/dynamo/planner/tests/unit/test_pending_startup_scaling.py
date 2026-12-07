@@ -891,3 +891,23 @@ async def test_connector_refuses_unsafe_writes_while_the_peer_starts(unsafe):
         blocking=False,
     )
     connector.kube_api.update_graph_replicas.assert_not_called()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("decode_now", "written"), [(2, True), (3, False)])
+async def test_peer_ready_before_the_write_is_checked_against_the_inventory(
+    decode_now, written
+):
+    # S036: inventory saw decode starting at 2; by the write the DGD is Ready,
+    # with decode unchanged (write) or already grown to 3 (hold).
+    deployment = _deployment()
+    connector = _connector(deployment, _pods())
+    await connector.get_worker_inventory("p", "d")
+    deployment["spec"]["components"][1]["replicas"] = decode_now
+    connector.kube_api._test_scale_targets["d"] = decode_now
+    connector.kube_api.is_deployment_ready = Mock(return_value=True)
+    up = [
+        TargetReplica(sub_component_type=SubComponentType.PREFILL, desired_replicas=2)
+    ]
+    await connector.set_component_replicas(up, blocking=False)
+    assert connector.kube_api.update_graph_replicas.called is written
