@@ -136,6 +136,9 @@ class KubernetesConnector(PlannerConnector):
         self._startup_scale_down_lock = Lock()
         self._startup_scale_down_targets: dict[str, int] = {}
         self._startup_read_warnings: set[str] = set()
+        # Starting components' replica targets as the last inventory saw them:
+        # the values the Planner's GPU budget was computed from.
+        self._inventory_targets: dict[str, Optional[int]] = {}
         self._batch_writer_id: str | None = None
 
     async def async_init(self):
@@ -1110,6 +1113,10 @@ class KubernetesConnector(PlannerConnector):
         # target has propagated into the operator-observed spec yet.
         if self._startup_scale_down_in_progress(observed_deployment, pods):
             stable, pending = False, {}
+        components = get_components_by_name(deployment)
+        self._inventory_targets = {
+            name: (components.get(name) or {}).get("replicas") for name in pending
+        }
         return WorkerCounts(
             ready_num_prefill=p,
             ready_num_decode=d,
@@ -1751,12 +1758,16 @@ class KubernetesConnector(PlannerConnector):
     def _pending_targets_propagated(
         self, deployment: dict, pending: dict[str, int]
     ) -> bool:
-        """Whether every starting component's ScalingAdapter target is the one
-        the DGD shows. The GPU budget was checked against that target; a newer
-        one not yet in the DGD could take the total over it (S030)."""
+        """Whether every starting component's target is still the one the last
+        inventory saw, in both the DGD and its ScalingAdapter. The Planner's GPU
+        budget counted that target; a newer one could take the total over it
+        (S030, S032)."""
         components = get_components_by_name(deployment)
+        seen = getattr(self, "_inventory_targets", {})
         for name in pending:
             spec = components.get(name) or {}
+            if name not in seen or spec.get("replicas") != seen[name]:
+                return False
             if "scalingAdapter" not in spec:
                 continue
             try:

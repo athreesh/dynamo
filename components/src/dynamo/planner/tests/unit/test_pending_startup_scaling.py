@@ -867,7 +867,9 @@ async def test_connector_scales_up_the_settled_pool_while_the_peer_starts():
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("unsafe", ["starting_pool", "drain", "adapter_ahead"])
+@pytest.mark.parametrize(
+    "unsafe", ["starting_pool", "drain", "adapter_ahead", "peer_advanced"]
+)
 async def test_connector_refuses_unsafe_writes_while_the_peer_starts(unsafe):
     deployment, pods = _deployment(), _pods()
     role, replicas = SubComponentType.PREFILL, 2
@@ -878,6 +880,11 @@ async def test_connector_refuses_unsafe_writes_while_the_peer_starts(unsafe):
     connector = _connector(deployment, pods)
     if unsafe == "adapter_ahead":
         # S030: decode's adapter already says 3; the DGD still shows 2.
+        connector.kube_api._test_scale_targets["d"] = 3
+    if unsafe == "peer_advanced":
+        # S032: the budget saw decode at 2; by the write, adapter and DGD say 3.
+        await connector.get_worker_inventory("p", "d")
+        deployment["spec"]["components"][1]["replicas"] = 3
         connector.kube_api._test_scale_targets["d"] = 3
     await connector.set_component_replicas(
         [TargetReplica(sub_component_type=role, desired_replicas=replicas)],
