@@ -76,6 +76,7 @@ def check_planner_config(planner: Mapping[str, Any]) -> None:
 
 
 # Candidate role keys of forward_pass_estimators -> Planner worker types.
+_RUNTIME_OWNED = {"systems_paths", "kv_block_size", "nextn"}
 _ESTIMATOR_WORKER_TYPES = {
     "agg": "aggregated",
     "prefill": "prefill",
@@ -89,7 +90,10 @@ def seeded_perf_model(candidate: Mapping[str, Any]) -> list[dict[str, Any]] | No
     The search scored the Candidate with one forward-pass estimator per worker
     role; giving the Planner the same configs lets its first decision use them
     instead of waiting for live samples. ``systems_paths`` is dropped: it names
-    folders of the search image, and the Planner image resolves its own.
+    folders of the search image, and the Planner image resolves its own. The
+    fields the worker runtime reports (KV block size, speculative depth) are
+    dropped too, so a worker override applied after rendering cannot conflict
+    with the seed; the Planner fills them from the worker's capabilities.
     """
     estimators = candidate.get("forward_pass_estimators")
     if not isinstance(estimators, Mapping):
@@ -100,7 +104,7 @@ def seeded_perf_model(candidate: Mapping[str, Any]) -> list[dict[str, Any]] | No
         config = estimator.get("config") if isinstance(estimator, Mapping) else None
         if not isinstance(config, Mapping):
             continue
-        entry = {k: v for k, v in config.items() if k != "systems_paths"}
+        entry = {k: v for k, v in config.items() if k not in _RUNTIME_OWNED}
         entry["worker_type"] = worker_type
         entries.append(entry)
     return entries or None

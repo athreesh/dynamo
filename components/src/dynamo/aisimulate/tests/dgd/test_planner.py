@@ -190,7 +190,7 @@ def test_aggregated_candidate_seeds_the_planner_perf_model() -> None:
 
     [entry] = fields["ais_perf_model"]
     assert entry["worker_type"] == "aggregated"
-    assert "systems_paths" not in entry
+    assert not {"systems_paths", "kv_block_size", "nextn"} & set(entry)
     assert (entry["model"], entry["system"], entry["tp"]) == (
         "Qwen/Qwen3-32B",
         "h100_sxm",
@@ -217,7 +217,9 @@ def test_request_perf_model_replaces_the_seed() -> None:
     assert fields["ais_perf_model"] == own
 
 
-def test_seeded_planner_is_ready_before_any_observation() -> None:
+# 64 is what the search used; 16 is a worker args override applied after rendering.
+@pytest.mark.parametrize("block_size", [64, 16])
+def test_seeded_planner_is_ready_before_any_observation(block_size) -> None:
     pytest.importorskip("aisim_core")
     from dynamo.planner.config.planner_config import PlannerConfig
     from dynamo.planner.core.perf_model.ais_adapter import PlannerEnginePerfModel
@@ -235,7 +237,7 @@ def test_seeded_planner_is_ready_before_any_observation() -> None:
         max_num_seqs=512,
         max_kv_tokens=862208,
         context_length=131072,
-        kv_cache_block_size=64,
+        kv_cache_block_size=block_size,
     )
     model = PlannerEnginePerfModel(
         worker_type="aggregated",
