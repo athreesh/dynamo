@@ -26,7 +26,7 @@ pytestmark = [
 ]
 
 
-def _state(lead=0.0):
+def _state(lead=0.0, budget=16):
     config = PlannerConfig(
         mode="agg",
         optimization_target="load",
@@ -34,7 +34,7 @@ def _state(lead=0.0):
         decode_scale_up_kv_rate=80,
         decode_scale_down_kv_rate=20,
         min_gpu_budget=-1,
-        max_gpu_budget=-1,
+        max_gpu_budget=budget,
         scale_up_lead_seconds=lead,
     )
     caps = EngineCapabilities(
@@ -98,3 +98,12 @@ def test_configured_lead_time_is_a_floor():
     state.observe_clock(300.0)
     state.observe_worker_counts(_counts(2, 0))
     assert state._scale_up_lead_s() == 1200.0
+
+
+# S033: with no GPU ceiling nothing bounds a lead-sized step; it stays one
+# replica. With one, the budget clamp bounds it (TP4 workers, 16 GPUs).
+@pytest.mark.parametrize(("budget", "expected"), [(-1, 2), (16, 4)])
+def test_lead_sized_step_needs_a_gpu_ceiling(budget, expected):
+    state = _state(600.0, budget)
+    desired = _decide(state, [120000.0])
+    assert state._budget_clamp(desired, 4, 1) == expected

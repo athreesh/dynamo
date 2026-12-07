@@ -1530,10 +1530,19 @@ class LoadScalingMixin:
         if all(t > sla for t in estimates):
             desired = num_workers + 1
             lead = self._scale_up_lead_s()
-            if lead > self._config.load_adjustment_interval_seconds and num_workers:
+            bounded = (
+                self._config.max_gpu_budget >= 0
+                and not self._config.global_planner_managed_allocation
+            )
+            if (
+                bounded
+                and lead > self._config.load_adjustment_interval_seconds
+                and num_workers
+            ):
                 # A step lands only after the lead time, so size it to the
                 # estimates: latency under backlog falls about with the share
-                # of load each worker gets. The GPU budget still bounds it.
+                # of load each worker gets. Only a local GPU ceiling bounds
+                # such a step, so without one the step stays one replica.
                 desired = max(desired, math.ceil(num_workers * min(estimates) / sla))
             logger.info(
                 f"Load-based {label}: ALL above SLA, scaling up to {desired} "
