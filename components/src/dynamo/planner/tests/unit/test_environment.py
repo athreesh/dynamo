@@ -417,6 +417,44 @@ def test_worker_info_refresh_takes_endpoint_only_from_worker_metadata(
     assert state.decode.info.endpoint == expected_endpoint
 
 
+def test_unverified_limits_do_not_end_identity_discovery():
+    # S027: limits read without pods/list must not stop the refresh that
+    # replaces the fallback endpoint once Pod access is granted.
+    controller = _controller()
+    fallback = WorkerInfo(
+        k8s_name="worker",
+        component_name="custom",
+        endpoint="generate",
+        max_num_batched_tokens=8192,
+        identity_unverified=True,
+    )
+    controller.get_worker_info.side_effect = lambda sub_component_type, backend: (
+        WorkerInfo(**{**fallback.__dict__})
+    )
+    environment = _agg_environment(controller)
+    state = environment.deployment_state()
+    state.decode.info = WorkerInfo(**{**fallback.__dict__})
+
+    environment._refresh_worker_info()
+    assert state.decode.info.endpoint == "generate"
+    assert state.decode.info.identity_unverified
+
+    controller.get_worker_info.side_effect = lambda sub_component_type, backend: (
+        WorkerInfo(
+            k8s_name="worker",
+            component_name="custom",
+            endpoint="infer",
+            max_num_batched_tokens=8192,
+        )
+    )
+    environment._refresh_worker_info()
+    assert state.decode.info.endpoint == "infer"
+    assert not state.decode.info.identity_unverified
+    calls = controller.get_worker_info.call_count
+    environment._refresh_worker_info()
+    assert controller.get_worker_info.call_count == calls
+
+
 def test_gpu_discovery_validation_error_falls_back_without_mutating_config():
     config = _config(prefill_engine_num_gpu=2, decode_engine_num_gpu=4)
     controller = _controller()

@@ -44,6 +44,9 @@ class WorkerInfo:
     max_num_batched_tokens: Optional[int] = None
     context_length: Optional[int] = None
     speculative_nextn: Optional[int] = None
+    # Engine limits were read from registrations not bound to serving Pods
+    # (no pods/list); the identity above is still the fallback guess.
+    identity_unverified: bool = False
 
     @property
     def max_kv_tokens(self) -> Optional[int]:

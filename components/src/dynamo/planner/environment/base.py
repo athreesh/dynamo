@@ -392,6 +392,7 @@ class PlannerEnvironmentImpl(PlannerEnvironment):
         if (
             component_state.info is not None
             and component_state.info.max_num_batched_tokens is not None
+            and not component_state.info.identity_unverified
         ):
             return
 
@@ -412,9 +413,14 @@ class PlannerEnvironmentImpl(PlannerEnvironment):
         # Fallback WorkerInfo carries no capacity fields. Once worker metadata
         # supplies them, its endpoint identity also replaces the fallback guess,
         # and the FPM provider rebinds to it.
+        # Limits without pods/list come with the fallback identity, which
+        # must not replace an identity and does not end discovery.
         fields: tuple[str, ...] = _MDC_REFRESH_FIELDS
-        if any(getattr(fresh, name) is not None for name in _MDC_REFRESH_FIELDS):
+        if not fresh.identity_unverified and any(
+            getattr(fresh, name) is not None for name in _MDC_REFRESH_FIELDS
+        ):
             fields += _MDC_IDENTITY_FIELDS
+            component_state.info.identity_unverified = False
         for field_name in fields:
             fresh_val = getattr(fresh, field_name)
             if (

@@ -3391,6 +3391,8 @@ def test_forbidden_pod_list_still_reads_engine_limits(
     info = kubernetes_connector.get_worker_info(SubComponentType.PREFILL)
 
     assert info.max_num_batched_tokens == expected
+    # Any limit taken from an unbound registration marks the identity unverified.
+    assert info.identity_unverified == (crs[0][2] == "ns-a")
     if expected is not None:
         assert info.max_kv_tokens == 16000
     # Identity still comes from the fallback, not from an unbound registration.

@@ -965,6 +965,7 @@ class KubernetesConnector(PlannerConnector):
                 setattr(info, field_name, values.pop())
                 filled.append(field_name)
         if filled:
+            info.identity_unverified = True
             logger.info(
                 "Engine limits for %s from %d registration(s) in %s (Pod list "
                 "forbidden): %s",
