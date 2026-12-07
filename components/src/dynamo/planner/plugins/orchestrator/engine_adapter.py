@@ -1485,6 +1485,76 @@ class OrchestratorEngineAdapter:
                     sources.add(result.plugin_id)
         return frozenset(sources)
 
+    def _project_peer_startup_scale_up(
+        self, outcome: PipelineOutcome, counts: WorkerCounts
+    ) -> Optional[ScalingDecision]:
+        """Let the disagg pool without a startup scale up while its peer starts.
+
+        Only an explicit proposal above the pool's Ready count qualifies. The
+        starting peer keeps its whole desired count (ready + pending) in the
+        GPU budget; its own target is left to the startup path (None here).
+        The connector admits the write only while every unsettled component
+        is a verified startup and the written component is settled.
+        """
+        if (
+            self._config.mode != "disagg"
+            or self._config.enable_power_awareness
+            or self._config.global_planner_managed_allocation
+            or bool(counts.pending_num_prefill) == bool(counts.pending_num_decode)
+            or counts.ready_num_prefill is None
+            or counts.ready_num_decode is None
+        ):
+            return None
+        assert outcome.final_proposal is not None
+        free = "decode" if counts.pending_num_prefill else "prefill"
+        if ComponentKey(sub_component_type=free) not in outcome.proposed_components:
+            return None
+        target = next(
+            (
+                t.replicas
+                for t in outcome.final_proposal.targets
+                if t.sub_component_type == free
+            ),
+            None,
+        )
+        ready = (
+            counts.ready_num_prefill if free == "prefill" else counts.ready_num_decode
+        )
+        if target is None or target <= ready:
+            return None
+        min_gpu, max_gpu = self._config.min_gpu_budget, self._config.max_gpu_budget
+        if min_gpu >= 0 or max_gpu >= 0:
+            p_cost = (
+                self._capabilities.prefill.resolved_gpu_cost_per_replica
+                if self._capabilities.prefill
+                else None
+            )
+            d_cost = (
+                self._capabilities.decode.resolved_gpu_cost_per_replica
+                if self._capabilities.decode
+                else None
+            )
+            if p_cost is None or d_cost is None:
+                return None
+            p_total = (
+                target
+                if free == "prefill"
+                else counts.ready_num_prefill + counts.pending_num_prefill
+            )
+            d_total = (
+                target
+                if free == "decode"
+                else counts.ready_num_decode + counts.pending_num_decode
+            )
+            gpu_total = p_total * p_cost + d_total * d_cost
+            if (min_gpu >= 0 and gpu_total < min_gpu) or (
+                max_gpu >= 0 and gpu_total > max_gpu
+            ):
+                return None
+        if free == "prefill":
+            return ScalingDecision(num_prefill=target, num_decode=None)
+        return ScalingDecision(num_prefill=None, num_decode=target)
+
     def _project_startup_scale_down(
         self,
         outcome: PipelineOutcome,
@@ -1834,6 +1904,10 @@ class OrchestratorEngineAdapter:
             if not pipeline_has_proposal:
                 self._startup_down_candidate = None
                 return None
+            peer_up = self._project_peer_startup_scale_up(outcome, worker_counts)
+            if peer_up is not None:
+                self._startup_down_candidate = None
+                return peer_up
             return self._project_startup_scale_down(
                 outcome,
                 worker_counts,

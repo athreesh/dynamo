@@ -13,6 +13,7 @@ from kubernetes import client
 
 from dynamo.common.forward_pass_metrics import (
     ForwardPassMetrics,
+    QueuedRequestMetrics,
     ScheduledRequestMetrics,
 )
 from dynamo.planner.config.defaults import SubComponentType, TargetReplica
@@ -44,7 +45,7 @@ pytestmark = [
 ]
 
 
-def _config(mode="disagg", **kwargs):
+def _config(mode="disagg", max_gpu_budget_override=-1, **kwargs):
     return PlannerConfig(
         mode=mode,
         optimization_target="load",
@@ -54,7 +55,7 @@ def _config(mode="disagg", **kwargs):
         decode_scale_up_kv_rate=80,
         decode_scale_down_kv_rate=20,
         min_gpu_budget=-1,
-        max_gpu_budget=-1,
+        max_gpu_budget=max_gpu_budget_override,
         **kwargs,
     )
 
@@ -759,3 +760,106 @@ def test_startup_power_budget_includes_pending_peers(power_limit, allowed):
     adapter._project_scale_to(outcome, counts)
     clock.advance(config.load_adjustment_interval_seconds)
     assert (adapter._project_scale_to(outcome, counts) is not None) is allowed
+
+
+# AWS TP4 (2026-12-04): a decode scale-up spent 9 minutes in image pull and
+# model load; every tick held, and prefill (p50 TTFT 48 s) never scaled.
+def _queued_prefill(tokens):
+    # Decode load in the hold band: no scale-up and no startup cancellation.
+    obs = _obs(kv=500)
+    obs.prefill = {
+        ("p", 0): ForwardPassMetrics(
+            worker_id="p",
+            queued_requests=QueuedRequestMetrics(sum_prefill_tokens=tokens),
+        )
+    }
+    return obs
+
+
+def test_prefill_scales_up_while_a_decode_replica_starts():
+    state = PlannerScalingState(_config(), _caps())
+    state.observe_worker_counts(_counts())
+    decision = state.advance_load(_queued_prefill(5000))
+    assert decision is not None
+    assert (decision.num_prefill, decision.num_decode) == (2, None)
+
+
+def test_peer_startup_scale_up_is_charged_the_starting_replicas():
+    # One prefill + one Ready and one starting decode already use the 3 GPUs.
+    state = PlannerScalingState(_config(max_gpu_budget_override=3), _caps())
+    state.observe_worker_counts(_counts())
+    assert state.advance_load(_queued_prefill(5000)) is None
+
+
+def test_no_peer_scale_up_when_both_pools_start():
+    state = PlannerScalingState(_config(), _caps())
+    counts = _counts()
+    counts.pending_num_prefill = 1
+    state.observe_worker_counts(counts)
+    assert state.advance_load(_queued_prefill(5000)) is None
+
+
+@pytest.mark.parametrize(("budget", "expected"), [(-1, 2), (4, 2), (3, None)])
+def test_projection_admits_peer_scale_up_within_budget(budget, expected):
+    config = _config()
+    config.max_gpu_budget = budget
+    adapter = OrchestratorEngineAdapter(config, _caps(), clock=VirtualClock())
+    decision = adapter._project_scale_to(
+        _outcome(p=2, d=1, explicit=("prefill",)), _counts()
+    )
+    if expected is None:
+        assert decision is None
+    else:
+        assert (decision.num_prefill, decision.num_decode) == (expected, None)
+
+
+def test_projection_ignores_a_baseline_echo_of_the_free_pool():
+    adapter = OrchestratorEngineAdapter(_config(), _caps(), clock=VirtualClock())
+    assert (
+        adapter._project_scale_to(_outcome(p=2, d=1, explicit=("decode",)), _counts())
+        is None
+    )
+
+
+@pytest.mark.asyncio
+async def test_builtin_pipeline_scales_prefill_while_decode_starts():
+    adapter = OrchestratorEngineAdapter(_config(), _caps(), clock=VirtualClock())
+    tick = adapter.initial_tick(start_s=0.0)
+    effects = await adapter.tick(
+        tick,
+        TickInput(
+            now_s=tick.at_s,
+            worker_counts=_counts(),
+            fpm_observations=_queued_prefill(5000),
+        ),
+    )
+    assert effects.scale_to is not None
+    assert (effects.scale_to.num_prefill, effects.scale_to.num_decode) == (2, None)
+
+
+@pytest.mark.asyncio
+async def test_connector_scales_up_the_settled_pool_while_the_peer_starts():
+    connector = _connector(_deployment(), _pods())
+    assert (await connector.get_worker_inventory("p", "d")).pending_num_decode == 1
+    up = [
+        TargetReplica(sub_component_type=SubComponentType.PREFILL, desired_replicas=2)
+    ]
+    await connector.set_component_replicas(up, blocking=False)
+    connector.kube_api.update_graph_replicas.assert_called_once_with("qwen", "p", 2)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("unsafe", ["starting_pool", "drain"])
+async def test_connector_refuses_unsafe_writes_while_the_peer_starts(unsafe):
+    deployment, pods = _deployment(), _pods()
+    role, replicas = SubComponentType.PREFILL, 2
+    if unsafe == "starting_pool":
+        role, replicas = SubComponentType.DECODE, 3
+    else:
+        pods[0].metadata.deletion_timestamp = datetime.now(timezone.utc)
+    connector = _connector(deployment, pods)
+    await connector.set_component_replicas(
+        [TargetReplica(sub_component_type=role, desired_replicas=replicas)],
+        blocking=False,
+    )
+    connector.kube_api.update_graph_replicas.assert_not_called()

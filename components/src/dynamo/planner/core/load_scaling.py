@@ -365,7 +365,9 @@ class LoadScalingMixin:
             if target is not None:
                 d_desired = target
 
+        peer_up: Optional[ScalingDecision] = None
         if self._pending_num_p or self._pending_num_d:
+            peer_up = self._peer_startup_scale_up(p_desired, d_desired)
             # Preserve raw intent before budget clamps can turn an up request
             # into a ready-equal value that looks like startup cancellation.
             if p_desired is not None and p_desired > self._num_p_workers:
@@ -400,6 +402,8 @@ class LoadScalingMixin:
                 final_d if d_desired is not None else None,
                 source="load",
             )
+            if decision is None and peer_up is not None:
+                return peer_up
             held_by = p_gate_reason or d_gate_reason
             if decision is None and held_by is not None:
                 self._diag_load_reason = held_by
@@ -508,6 +512,62 @@ class LoadScalingMixin:
             f"decode {self._num_d_workers}->{final_d}"
         )
         return ScalingDecision(num_prefill=final_p, num_decode=final_d)
+
+    def _peer_startup_scale_up(
+        self, p_desired: Optional[int], d_desired: Optional[int]
+    ) -> Optional[ScalingDecision]:
+        """Scale up the pool with no startup while its peer's replicas start.
+
+        Pending startup is reported only for a verified scale-up with no drain,
+        rollout or unobserved spec anywhere in the deployment, so the pool
+        without pending replicas is settled. Without this, one pool's replica
+        that waits for a node, an image pull or a model load holds the other
+        pool at its size through a burst (AWS TP4: decode started for 9 minutes
+        while prefill, the bottleneck, could not scale). The starting peer is
+        charged at its full desired count against the GPU budget.
+        """
+        if bool(self._pending_num_p) == bool(self._pending_num_d):
+            return None
+        if (
+            self._config.global_planner_managed_allocation
+            or self._config.enable_power_awareness
+        ):
+            return None
+        free: Literal["prefill", "decode"] = (
+            "decode" if self._pending_num_p else "prefill"
+        )
+        desired = p_desired if free == "prefill" else d_desired
+        ready = self._num_p_workers if free == "prefill" else self._num_d_workers
+        if desired is None or desired <= ready:
+            return None
+        max_gpu = self._config.max_gpu_budget
+        if max_gpu >= 0:
+            p_gpu, d_gpu = self._resolve_disagg_gpu_costs()
+            if p_gpu is None or d_gpu is None:
+                return None
+            if free == "prefill":
+                free_gpu, peer_gpu = p_gpu, d_gpu
+                peer = self._num_d_workers + self._pending_num_d
+            else:
+                free_gpu, peer_gpu = d_gpu, p_gpu
+                peer = self._num_p_workers + self._pending_num_p
+            desired = min(desired, (max_gpu - peer * peer_gpu) // max(free_gpu, 1))
+            if desired <= ready:
+                self._diag_load_reason = "gpu_budget_guard_hold"
+                return None
+        logger.info(
+            f"Load-based disagg scaling while the peer starts: {free} "
+            f"{ready}->{desired}"
+        )
+        self._diag_load_reason = "scale_up"
+        if free == "prefill":
+            self._diag_load_reason_prefill = "scale_up"
+            decision = ScalingDecision(num_prefill=desired, num_decode=None)
+        else:
+            self._diag_load_reason_decode = "scale_up"
+            decision = ScalingDecision(num_prefill=None, num_decode=desired)
+        self._peer_startup_up = decision
+        return decision
 
     def _advance_load_agg(self, obs: FpmObservations) -> Optional[ScalingDecision]:
         fpm_stats = obs.decode

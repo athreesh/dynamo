@@ -1389,7 +1389,16 @@ class KubernetesConnector(PlannerConnector):
                     and phase in (None, "", "Completed")
                     and not pending
                 )
-                startup_reduction = bool(pending) and bool(mutations)
+                if not ready and self._peer_startup_scale_up(
+                    deployment, startup_pods, pending, mutations, phase
+                ):
+                    logger.info(
+                        "Scaling up %s while %s start",
+                        ", ".join(plan.service.name for plan in mutations),
+                        ", ".join(sorted(pending)),
+                    )
+                    ready = True
+                startup_reduction = bool(pending) and bool(mutations) and not ready
                 for plan in mutations:
                     if not startup_reduction:
                         break
@@ -1706,6 +1715,36 @@ class KubernetesConnector(PlannerConnector):
             service.name,
             replicas,
             resource_version=scaling_adapter["metadata"]["resourceVersion"],
+        )
+
+    def _peer_startup_scale_up(
+        self,
+        deployment: dict,
+        pods: list,
+        pending: dict[str, int],
+        mutations: list[_ReplicaUpdatePlan],
+        phase: Optional[str],
+    ) -> bool:
+        """Whether the writes only add replicas to settled components while
+        every unsettled component is a verified startup (pending replicas).
+
+        The DGD is not Ready while a scale-up starts, which otherwise blocks
+        every write; a burst on the other pool would wait for the startup.
+        """
+        if not pending or not mutations:
+            return False
+        _, unstable = self.kube_api.non_planner_components_stable(deployment)
+        return (
+            self.kube_api.is_spec_generation_observed(deployment)
+            and not self.kube_api.has_terminating_pods(pods)
+            and self.kube_api.pcsg_pods_within_desired_replicas(deployment, pods)
+            and phase in (None, "", "Completed")
+            and set(unstable) <= set(pending)
+            and all(
+                plan.service.name not in pending
+                and plan.target.desired_replicas > plan.current_replicas
+                for plan in mutations
+            )
         )
 
     def _unready_recovery_dgd_rejection(self, deployment: dict) -> str | None:

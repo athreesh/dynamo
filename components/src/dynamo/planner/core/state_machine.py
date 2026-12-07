@@ -129,6 +129,9 @@ class PlannerScalingState(LoadScalingMixin, ThroughputScalingMixin):
         self._expected_num_d: Optional[int] = None
         self._prefill_scaling_in_progress: bool = False
         self._decode_scaling_in_progress: bool = False
+        # The one scale-up a pending startup admits: the settled pool's, built
+        # by _peer_startup_scale_up (startup otherwise passes only reductions).
+        self._peer_startup_up: Optional[ScalingDecision] = None
         self._pending_num_p = 0
         self._pending_num_d = 0
 
@@ -358,8 +361,13 @@ class PlannerScalingState(LoadScalingMixin, ThroughputScalingMixin):
         self._throughput_down_pools = set()
         self._load_fpm_observations = obs
         self._expire_feedforward()
+        self._peer_startup_up = None
         decision = self._advance_load(obs)
-        if decision is not None and (self._pending_num_p or self._pending_num_d):
+        if (
+            decision is not None
+            and decision is not self._peer_startup_up
+            and (self._pending_num_p or self._pending_num_d)
+        ):
             decision.num_prefill = self._startup_reduction(
                 decision.num_prefill, self._num_p_workers, self._pending_num_p
             )
