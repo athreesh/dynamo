@@ -2131,6 +2131,20 @@ class PlannerConfig(BaseModel):
             "closer to it as runs of passes with prefill get longer."
         ),
     )
+    scale_up_lead_seconds: float = Field(
+        default=0.0,
+        ge=0,
+        allow_inf_nan=False,
+        description=(
+            "Expected time from a scale-up to a Ready replica (image pull, "
+            "model load, engine init). When it is longer than "
+            "load_adjustment_interval_seconds, an SLA load scale-up adds the "
+            "replicas the latency estimates call for, not one: the next step "
+            "comes only after this lead time. The Planner raises it to the "
+            "longest scale-up it has observed. 0 keeps one-replica steps "
+            "until a scale-up is observed."
+        ),
+    )
     load_scale_cooldown_seconds: float = Field(
         default=SLAPlannerDefaults.load_scale_cooldown_seconds,
         ge=0,

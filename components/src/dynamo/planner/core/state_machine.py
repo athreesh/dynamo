@@ -132,6 +132,10 @@ class PlannerScalingState(LoadScalingMixin, ThroughputScalingMixin):
         # The one scale-up a pending startup admits: the settled pool's, built
         # by _peer_startup_scale_up (startup otherwise passes only reductions).
         self._peer_startup_up: Optional[ScalingDecision] = None
+        # Scale-up lead time: pools with a pending startup since a tick, and
+        # the longest startup observed (see _scale_up_lead_s).
+        self._startup_since: dict[str, tuple[float, int]] = {}
+        self._observed_scale_up_s: float = 0.0
         self._pending_num_p = 0
         self._pending_num_d = 0
 
@@ -592,6 +596,7 @@ class PlannerScalingState(LoadScalingMixin, ThroughputScalingMixin):
     # ------------------------------------------------------------------
 
     def _update_inventory(self, counts: WorkerCounts) -> None:
+        self._observe_scale_up_time(counts)
         if counts.ready_num_prefill is not None:
             self._num_p_workers = counts.ready_num_prefill
         if counts.ready_num_decode is not None:
@@ -602,6 +607,34 @@ class PlannerScalingState(LoadScalingMixin, ThroughputScalingMixin):
         self._decode_scaling_in_progress = counts.decode_scaling_in_progress
         self._pending_num_p = counts.pending_num_prefill
         self._pending_num_d = counts.pending_num_decode
+
+    def _observe_scale_up_time(self, counts: WorkerCounts) -> None:
+        """Time each verified startup from its first pending tick until it
+        ends with more Ready replicas (a cancelled startup is not timed)."""
+        now = self._clock_now_s
+        if now is None:
+            return
+        for pool, pending, ready in (
+            ("prefill", counts.pending_num_prefill, counts.ready_num_prefill),
+            ("decode", counts.pending_num_decode, counts.ready_num_decode),
+        ):
+            start = self._startup_since.get(pool)
+            if pending and start is None:
+                self._startup_since[pool] = (now, ready or 0)
+            elif not pending and start is not None:
+                del self._startup_since[pool]
+                since, ready_before = start
+                if (ready or 0) <= ready_before:
+                    continue
+                took = now - since
+                self._observed_scale_up_s = max(self._observed_scale_up_s, took)
+                logger.info(
+                    f"Scale-up of {pool} took {took:.0f} s from pending to Ready; "
+                    f"scale-up lead time is now {self._scale_up_lead_s():.0f} s"
+                )
+
+    def _scale_up_lead_s(self) -> float:
+        return max(self._config.scale_up_lead_seconds, self._observed_scale_up_s)
 
     def _pending_startup(self, component: str) -> int:
         return self._pending_num_p if component == "prefill" else self._pending_num_d

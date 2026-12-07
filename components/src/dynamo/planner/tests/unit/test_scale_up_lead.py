@@ -1,0 +1,100 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+"""Scale-up lead time: a step lands only after image pull, model load and
+engine init, so a long lead time sizes SLA scale-ups to the estimates.
+
+Nebius (2026-12-03): with TTFT estimated at 120 s against a 3 s SLA the
+Planner asked for 1->2, and each further step would have cost another
+18-23 minute startup.
+"""
+
+import pytest
+
+from dynamo.planner.config.planner_config import PlannerConfig
+from dynamo.planner.core.state_machine import PlannerScalingState
+from dynamo.planner.core.types import (
+    EngineCapabilities,
+    WorkerCapabilities,
+    WorkerCounts,
+)
+
+pytestmark = [
+    pytest.mark.gpu_0,
+    pytest.mark.pre_merge,
+    pytest.mark.unit,
+    pytest.mark.planner,
+]
+
+
+def _state(lead=0.0):
+    config = PlannerConfig(
+        mode="agg",
+        optimization_target="load",
+        served_model_name="test",
+        decode_scale_up_kv_rate=80,
+        decode_scale_down_kv_rate=20,
+        min_gpu_budget=-1,
+        max_gpu_budget=-1,
+        scale_up_lead_seconds=lead,
+    )
+    caps = EngineCapabilities(
+        num_gpu=4, max_num_batched_tokens=8192, max_kv_tokens=1000
+    )
+    return PlannerScalingState(config, WorkerCapabilities(decode=caps))
+
+
+def _decide(state, estimates, workers=1):
+    return state._scale_decision(
+        estimates, 3000.0, workers, "agg TTFT", 1, can_scale_down=False
+    )
+
+
+@pytest.mark.parametrize(
+    ("lead", "estimates", "workers", "expected"),
+    [
+        (0.0, [120000.0], 1, 2),  # no lead time: one replica per step
+        (600.0, [120000.0], 1, 40),  # sized to the estimate
+        (600.0, [4000.0, 9000.0], 2, 3),  # the least loaded worker sizes it
+        (600.0, [3100.0], 1, 2),  # never less than one more
+    ],
+)
+def test_long_lead_time_sizes_the_scale_up(lead, estimates, workers, expected):
+    assert _decide(_state(lead), estimates, workers) == expected
+
+
+def _counts(ready, pending):
+    return WorkerCounts(
+        ready_num_decode=ready,
+        decode_scaling_in_progress=bool(pending),
+        pending_num_decode=pending,
+    )
+
+
+def test_observed_scale_up_raises_the_lead_time():
+    state = _state()
+    state.observe_clock(100.0)
+    state.observe_worker_counts(_counts(1, 1))
+    state.observe_clock(400.0)
+    state.observe_worker_counts(_counts(1, 1))
+    state.observe_clock(640.0)
+    state.observe_worker_counts(_counts(2, 0))
+    assert state._scale_up_lead_s() == 540.0
+    assert _decide(state, [12000.0]) == 4
+
+
+def test_cancelled_startup_is_not_timed():
+    state = _state()
+    state.observe_clock(0.0)
+    state.observe_worker_counts(_counts(1, 1))
+    state.observe_clock(900.0)
+    state.observe_worker_counts(_counts(1, 0))
+    assert state._scale_up_lead_s() == 0.0
+
+
+def test_configured_lead_time_is_a_floor():
+    state = _state(lead=1200.0)
+    state.observe_clock(0.0)
+    state.observe_worker_counts(_counts(1, 1))
+    state.observe_clock(300.0)
+    state.observe_worker_counts(_counts(2, 0))
+    assert state._scale_up_lead_s() == 1200.0

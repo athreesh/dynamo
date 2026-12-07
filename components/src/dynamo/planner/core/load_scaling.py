@@ -11,6 +11,7 @@ Mixin consumed by ``PlannerScalingState``.  All methods access state via
 from __future__ import annotations
 
 import logging
+import math
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Literal, Optional
 
@@ -1527,10 +1528,18 @@ class LoadScalingMixin:
         )
 
         if all(t > sla for t in estimates):
+            desired = num_workers + 1
+            lead = self._scale_up_lead_s()
+            if lead > self._config.load_adjustment_interval_seconds and num_workers:
+                # A step lands only after the lead time, so size it to the
+                # estimates: latency under backlog falls about with the share
+                # of load each worker gets. The GPU budget still bounds it.
+                desired = max(desired, math.ceil(num_workers * min(estimates) / sla))
             logger.info(
-                f"Load-based {label}: ALL above SLA, scaling up to {num_workers + 1}"
+                f"Load-based {label}: ALL above SLA, scaling up to {desired} "
+                f"(scale-up lead time {lead:.0f} s)"
             )
-            return num_workers + 1
+            return desired
 
         if can_scale_down:
             desired = max(num_workers - 1, min_endpoint)
