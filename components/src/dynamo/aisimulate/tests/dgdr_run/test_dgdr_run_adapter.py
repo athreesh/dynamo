@@ -1979,3 +1979,34 @@ def test_unsupported_request_rope_type_fails_before_search(rope_type) -> None:
         _rope_config(
             {**_QWEN3_YARN, "rope_type": rope_type}
         ).validate_generation_options("vllm")
+
+
+def _planner_config(planner) -> DGDRRunOutputConfig:
+    return DGDRRunOutputConfig(
+        name="sweep",
+        runtime_image="nvcr.io/nvidia/ai-dynamo/vllm-runtime:1.2.3",
+        num_gpus_per_node=8,
+        max_candidates=1,
+        planner=planner,
+    )
+
+
+def test_planner_reaches_generation_options() -> None:
+    planner = {"image": "example.com/dynamo-planner:1.2.3", "config": {"ttft_ms": 500}}
+    config = _planner_config(planner)
+
+    config.validate_generation_options("vllm")
+    assert config.generation_options("vllm").planner == planner
+
+
+@pytest.mark.parametrize(
+    "planner",
+    [
+        {"config": {}},
+        {"image": "example.com/dynamo-planner:1.2.3", "config": {"backend": "nope"}},
+        {"image": "example.com/dynamo-planner:1.2.3", "config": {"no_such_field": 1}},
+    ],
+)
+def test_invalid_planner_fails_before_search(planner) -> None:
+    with pytest.raises(ValueError, match="planner"):
+        _planner_config(planner).validate_generation_options("vllm")

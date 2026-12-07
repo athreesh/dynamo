@@ -70,6 +70,8 @@ class DGDGenerationOptions:
     # Model RoPE facts from the Request (rope_type, factor, original_max_position_embeddings,
     # rope_theta); used when a Candidate's context exceeds the model's native window.
     rope_parameters: dict[str, Any] | None = None
+    # Planner for every Candidate: {image, config} (planner.py).
+    planner: dict[str, Any] | None = None
 
     def __post_init__(self) -> None:
         if not self.runtime_image.strip():
@@ -505,6 +507,15 @@ def patch_dgd_manifest(
     _apply_context_length(dgd, candidate, options.rope_parameters)
     _drop_dense_capture_sizes(dgd, candidate)
     _make_hf_token_optional(dgd)
+    if options.planner:
+        from dynamo.aisimulate.output.dgd.planner import PlannerError, apply_planner
+
+        try:
+            apply_planner(dgd, options.planner, candidate.config)
+        except PlannerError as exc:
+            raise CandidateMaterializationError(
+                f"cannot add the Planner: {exc}"
+            ) from exc
     if options.cluster_profile:
         from dynamo.aisimulate.output.dgd.cluster_profile import (
             ClusterProfileError,

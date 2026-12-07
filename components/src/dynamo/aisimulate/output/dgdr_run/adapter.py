@@ -251,6 +251,8 @@ class DGDRRunOutputConfig(BaseModel):
     # Model RoPE facts supplied by the Request (spec.aisim.inputOverrides.dgdr_run), e.g. from
     # the model's recipe; let Candidates beyond the native window render --hf-overrides.
     rope_parameters: dict[str, Any] | None = None
+    # Planner added to every Candidate ({image, config}); set from the Request's planner section.
+    planner: dict[str, Any] | None = None
     # Standalone callers can continue supplying the node width directly; when both are
     # present, the explicit value wins without consulting the candidate's system spec.
     num_gpus_per_node: int | None = Field(default=None, gt=0)
@@ -343,6 +345,7 @@ class DGDRRunOutputConfig(BaseModel):
             num_gpus_per_node=num_gpus_per_node,
             cluster_profile=self.cluster_profile,
             rope_parameters=self.rope_parameters,
+            planner=self.planner,
         )
 
     def validate_generation_options(self, backend: str) -> None:
@@ -359,6 +362,13 @@ class DGDRRunOutputConfig(BaseModel):
             )
 
             validate_cluster_profile(self.cluster_profile)
+        if self.planner is not None:
+            from dynamo.aisimulate.output.dgd.planner import (
+                check_planner_config,
+                validate_planner,
+            )
+
+            check_planner_config(validate_planner(self.planner))
         if self.rope_parameters is not None:
             from dynamo.aisimulate.output.dgd.renderers.base import _rope_window
 
