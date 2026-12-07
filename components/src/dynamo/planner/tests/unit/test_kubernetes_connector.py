@@ -3325,3 +3325,87 @@ def test_model_refresh_reads_registrations_and_pods_once(
     assert kubernetes_connector.get_model_name() == "registered-model"
     kubernetes_connector._list_worker_metadata_crs.assert_called_once()
     mock_kube_api.list_pods_for_graph.assert_called_once()
+
+
+# AWS TP4 (2026-12-04): with pods/list forbidden the Planner fell back to
+# default WorkerInfo and skipped prefill load scaling ("max_num_batched_tokens
+# not available") although the prefill registration reported 8192.
+def _limits_deployment():
+    return {
+        "metadata": {"annotations": {}},
+        "spec": {
+            "components": [
+                _component("prefill", "prefill"),
+                _component("decode", "decode"),
+            ]
+        },
+        "status": {
+            "components": {
+                "prefill": {"runtimeNamespace": "ns-a"},
+                "decode": {"runtimeNamespace": "ns-a"},
+            }
+        },
+    }
+
+
+def _limits_cr(name, *, batched, namespace="ns-a", role="prefill"):
+    _, cr = _registered_worker(
+        name,
+        f"uid-{name}",
+        service=role,
+        component=role,
+        role=role,
+        namespace=namespace,
+    )
+    card = cr["spec"]["data"]["model_cards"]["model"]["card_json"]
+    card["kv_cache_block_size"] = 16
+    card["runtime_config"] = {
+        "max_num_batched_tokens": batched,
+        "max_num_seqs": 256,
+        "total_kv_blocks": 1000,
+    }
+    return cr
+
+
+@pytest.mark.parametrize(
+    ("crs", "expected"),
+    [
+        ([("p0", 8192, "ns-a"), ("p1", 8192, "ns-a")], 8192),
+        # Replicas that disagree give no value rather than a guess.
+        ([("p0", 8192, "ns-a"), ("p1", 4096, "ns-a")], None),
+        # Another deployment's runtime namespace is not this component.
+        ([("p0", 8192, "ns-b")], None),
+    ],
+)
+def test_forbidden_pod_list_still_reads_engine_limits(
+    kubernetes_connector, mock_kube_api, crs, expected
+):
+    mock_kube_api.get_graph_deployment.return_value = _limits_deployment()
+    mock_kube_api.list_pods_for_graph.side_effect = client.ApiException(status=403)
+    kubernetes_connector._list_worker_metadata_crs = Mock(
+        return_value=[
+            _limits_cr(name, batched=batched, namespace=ns) for name, batched, ns in crs
+        ]
+    )
+
+    info = kubernetes_connector.get_worker_info(SubComponentType.PREFILL)
+
+    assert info.max_num_batched_tokens == expected
+    if expected is not None:
+        assert info.max_kv_tokens == 16000
+    # Identity still comes from the fallback, not from an unbound registration.
+    assert info.model_name != "registered-model"
+
+
+def test_engine_limits_are_not_taken_from_unbound_registrations_with_pod_access(
+    kubernetes_connector, mock_kube_api
+):
+    mock_kube_api.get_graph_deployment.return_value = _limits_deployment()
+    mock_kube_api.list_pods_for_graph.return_value = []
+    kubernetes_connector._list_worker_metadata_crs = Mock(
+        return_value=[_limits_cr("p0", batched=8192)]
+    )
+
+    info = kubernetes_connector.get_worker_info(SubComponentType.PREFILL)
+
+    assert info.max_num_batched_tokens is None

@@ -35,6 +35,7 @@ from dynamo.planner.core.engine_protocol import (
     EngineProtocol,
     ReconfigurableEngineProtocol,
 )
+from dynamo.planner.core.startup_watch import StartupWatch
 from dynamo.planner.core.types import (
     EngineCapabilities,
     FpmObservations,
@@ -260,6 +261,7 @@ class NativePlannerBase:
         self._environment_initialized = False
         self._engine: Optional[EngineProtocol] = None
         self._last_worker_counts: Optional[WorkerCounts] = None
+        self._startup_watch = StartupWatch()
         # Live retune (``retune.executor: dgdr``): built in _async_init.
         self._live_retune: Optional[LiveRetuneHandle] = None
         # Without retune config, a Kubernetes planner checks in the background
@@ -1208,6 +1210,7 @@ class NativePlannerBase:
         diag = effects.diagnostics
 
         current_p, current_d = self._current_worker_counts()
+        ready_p, ready_d = current_p, current_d
         if self._last_worker_counts is not None:
             current_p += self._last_worker_counts.pending_num_prefill
             current_d += self._last_worker_counts.pending_num_decode
@@ -1228,13 +1231,16 @@ class NativePlannerBase:
             action = "scale_down"
 
         logger.info(
-            "[summary] %s | current: prefill=%d decode=%d | "
+            "[summary] %s | current: prefill=%d decode=%d "
+            "(ready: prefill=%d decode=%d) | "
             "recommended: prefill=%s decode=%s (delta: %+d / %+d) | "
             "load_reason=%s throughput_reason=%s | "
             "est_ttft=%.1fms est_itl=%.1fms",
             action.upper(),
             current_p,
             current_d,
+            ready_p,
+            ready_d,
             rec_p if rec_p is not None else "-",
             rec_d if rec_d is not None else "-",
             delta_p,
@@ -1344,6 +1350,10 @@ class NativePlannerBase:
         self._publish_inventory_and_gpu_hours(tick_input)
         if tick_input.worker_counts is not None:
             self._last_worker_counts = tick_input.worker_counts
+            for warning in self._startup_watch.observe(
+                tick_input.worker_counts, tick_input.now_s
+            ):
+                logger.warning(warning)
 
         # Snapshot the runtime configuration generation with the decision. The
         # external submission does not hold this lock: it may await a remote

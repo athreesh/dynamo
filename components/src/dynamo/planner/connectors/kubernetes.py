@@ -88,6 +88,17 @@ class _ReplicaUpdatePlan:
     scaling_adapter: dict | None
 
 
+# Engine limits a registration reports (runtime_config and the KV block size);
+# load scaling needs them.
+_ENGINE_LIMIT_FIELDS = (
+    "max_num_batched_tokens",
+    "max_num_seqs",
+    "total_kv_blocks",
+    "kv_cache_block_size",
+    "context_length",
+)
+
+
 class KubernetesConnector(PlannerConnector):
     def __init__(
         self,
@@ -893,10 +904,75 @@ class KubernetesConnector(PlannerConnector):
                 f"from DGD args: {arg_model}"
             )
 
+        if dgd_service_name is not None:
+            self._fill_engine_limits(
+                info, deployment, dgd_service_name, sub_component_type
+            )
         logger.info(
             f"Using fallback WorkerInfo for {sub_component_type.value}: {info.summary()}"
         )
         return info
+
+    def _fill_engine_limits(
+        self,
+        info: WorkerInfo,
+        deployment: dict,
+        service_name: str,
+        sub_component_type: SubComponentType,
+    ) -> None:
+        """Copy engine limits from registrations when Pods cannot be listed.
+
+        Without pods/list a registration cannot be bound to a serving Pod, so it
+        is not trusted for identity. Its engine limits still decide whether
+        load scaling can run (prefill needs max_num_batched_tokens). Take them
+        from base-model cards in the component's runtime namespace whose
+        component and role match, and only the values every such card agrees on.
+        """
+        if "registration-pods" not in self._startup_read_warnings:
+            return
+        statuses = deployment.get("status", {}).get("components", {}) or {}
+        namespace = (statuses.get(service_name) or {}).get("runtimeNamespace")
+        if not namespace:
+            return
+        want_prefill = sub_component_type == SubComponentType.PREFILL
+        configs = []
+        for cr in self._list_worker_metadata_crs():
+            data = cr.get("spec", {}).get("data", {})
+            if isinstance(data, str):
+                try:
+                    data = json.loads(data)
+                except json.JSONDecodeError:
+                    continue
+            for wrapper in (data.get("model_cards") or {}).values():
+                card = (wrapper or {}).get("card_json") or {}
+                if (
+                    is_model_card(wrapper)
+                    and wrapper.get("namespace") == namespace
+                    and wrapper.get("component") == info.component_name
+                    and is_prefill_card(card) == want_prefill
+                    and isinstance(card.get("runtime_config"), dict)
+                ):
+                    configs.append(
+                        {
+                            **card["runtime_config"],
+                            "kv_cache_block_size": card.get("kv_cache_block_size"),
+                        }
+                    )
+        filled = []
+        for field_name in _ENGINE_LIMIT_FIELDS:
+            values = {c.get(field_name) for c in configs}
+            if len(values) == 1 and None not in values:
+                setattr(info, field_name, values.pop())
+                filled.append(field_name)
+        if filled:
+            logger.info(
+                "Engine limits for %s from %d registration(s) in %s (Pod list "
+                "forbidden): %s",
+                sub_component_type.value,
+                len(configs),
+                namespace,
+                ", ".join(filled),
+            )
 
     def _list_startup_pods(self) -> Optional[list]:
         """Return lifecycle Pods, or None when legacy RBAC forbids listing them."""
