@@ -64,6 +64,10 @@ func (w *clientWriter) PrepareCandidate(
 		if err == nil {
 			err = reservedCandidateMetadata(patched)
 		}
+		if err == nil {
+			// The search's perf model describes the rendered worker, not an overridden one (S037).
+			_, err = dropStalePlannerSeed(run, dgd, patched)
+		}
 		if err != nil {
 			candidate.Validity.Status = metav1.ConditionFalse
 			candidate.Validity.Reason = "OverrideFailed"
