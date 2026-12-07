@@ -20,12 +20,14 @@ const plannerSeedKey = "ais_perf_model"
 // dropStalePlannerSeed removes the perf model the renderer seeded into each Planner's inline
 // config when the Request's DGD override changed a worker component other than its replica
 // count. The seed was simulated for the rendered worker (its parallelism, engine limits and
-// block size); after an override it may describe another engine. A perf model the Request set
-// itself is kept. Reports whether a seed was dropped.
+// block size); after an override it may describe another engine. Only an inline --config that
+// still carries the rendered perf model is changed: a perf model the Request or the override
+// set, and a config read from a file, are kept. Reports whether a seed was dropped.
 func dropStalePlannerSeed(run *v1beta2.DynamoGraphDeploymentRun, before, after *unstructured.Unstructured) (bool, error) {
 	if requestSetsPerfModel(run) || !workersChanged(before, after) {
 		return false, nil
 	}
+	rendered := renderedSeeds(before)
 	components, _, err := unstructured.NestedSlice(after.Object, "spec", "components")
 	if err != nil {
 		return false, err
@@ -48,10 +50,11 @@ func dropStalePlannerSeed(run *v1beta2.DynamoGraphDeploymentRun, before, after *
 					continue
 				}
 				var config map[string]any
-				if err := json.Unmarshal([]byte(args[a+1]), &config); err != nil {
-					return false, fmt.Errorf("decode Planner config: %w", err)
+				if json.Unmarshal([]byte(args[a+1]), &config) != nil {
+					continue // a path to a mounted config, not the rendered inline one
 				}
-				if _, ok := config[plannerSeedKey]; !ok {
+				seed, ok := config[plannerSeedKey]
+				if !ok || !reflect.DeepEqual(seed, rendered[fmt.Sprint(component["name"])]) {
 					continue
 				}
 				delete(config, plannerSeedKey)
@@ -76,6 +79,32 @@ func dropStalePlannerSeed(run *v1beta2.DynamoGraphDeploymentRun, before, after *
 		return false, nil
 	}
 	return true, unstructured.SetNestedSlice(after.Object, components, "spec", "components")
+}
+
+// renderedSeeds maps each Planner component to the perf model in its rendered inline --config.
+func renderedSeeds(dgd *unstructured.Unstructured) map[string]any {
+	seeds := map[string]any{}
+	components, _, _ := unstructured.NestedSlice(dgd.Object, "spec", "components")
+	for _, c := range components {
+		component, ok := c.(map[string]any)
+		if !ok || component["type"] != "planner" {
+			continue
+		}
+		containers, _, _ := unstructured.NestedSlice(component, "podTemplate", "spec", "containers")
+		for _, k := range containers {
+			container, _ := k.(map[string]any)
+			args, _, _ := unstructured.NestedStringSlice(container, "args")
+			for a := 0; a+1 < len(args); a++ {
+				var config map[string]any
+				if args[a] == "--config" && json.Unmarshal([]byte(args[a+1]), &config) == nil {
+					if seed, ok := config[plannerSeedKey]; ok {
+						seeds[fmt.Sprint(component["name"])] = seed
+					}
+				}
+			}
+		}
+	}
+	return seeds
 }
 
 func requestSetsPerfModel(run *v1beta2.DynamoGraphDeploymentRun) bool {

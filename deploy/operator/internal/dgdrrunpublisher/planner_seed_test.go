@@ -14,8 +14,13 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 )
 
+const renderedConfig = `{"mode":"agg","ttft_ms":2000,"ais_perf_model":[{"tp":4,"worker_type":"aggregated"}]}`
+
 func seededDGD(workerArgs []any, replicas int64) *unstructured.Unstructured {
-	config := `{"mode":"agg","ttft_ms":2000,"ais_perf_model":[{"tp":4,"worker_type":"aggregated"}]}`
+	return plannerDGD(workerArgs, replicas, renderedConfig)
+}
+
+func plannerDGD(workerArgs []any, replicas int64, config string) *unstructured.Unstructured {
 	return &unstructured.Unstructured{Object: map[string]any{"spec": map[string]any{"components": []any{
 		map[string]any{"name": "worker", "type": "decode", "replicas": replicas, "podTemplate": map[string]any{"spec": map[string]any{
 			"containers": []any{map[string]any{"name": "main", "args": workerArgs}}}}},
@@ -61,6 +66,29 @@ func TestStalePlannerSeedIsDroppedOnlyWhenAWorkerChanges(t *testing.T) {
 			_, kept := config[plannerSeedKey]
 			if dropped != tc.dropped || kept == tc.dropped || config["ttft_ms"] != float64(2000) {
 				t.Fatalf("dropped=%v kept=%v config=%v", dropped, kept, config)
+			}
+		})
+	}
+}
+
+// S039: an override that changes the worker and points the Planner at a mounted config, or
+// supplies its own inline perf model, prepares and keeps the override's Planner config.
+func TestOverriddenPlannerConfigIsKept(t *testing.T) {
+	rendered := []any{"--tensor-parallel-size", "4"}
+	tp2 := []any{"--tensor-parallel-size", "2"}
+	own := `{"mode":"agg","ais_perf_model":[{"tp":2,"worker_type":"aggregated"}]}`
+	for name, config := range map[string]string{"mounted": "/etc/planner/config.json", "own": own} {
+		t.Run(name, func(t *testing.T) {
+			after := plannerDGD(tp2, 1, config)
+			dropped, err := dropStalePlannerSeed(&v1beta2.DynamoGraphDeploymentRun{}, seededDGD(rendered, 1), after)
+			if err != nil || dropped {
+				t.Fatalf("dropped=%v err=%v", dropped, err)
+			}
+			components, _, _ := unstructured.NestedSlice(after.Object, "spec", "components")
+			containers, _, _ := unstructured.NestedSlice(components[1].(map[string]any), "podTemplate", "spec", "containers")
+			args, _, _ := unstructured.NestedStringSlice(containers[0].(map[string]any), "args")
+			if args[1] != config {
+				t.Fatalf("config changed: %s", args[1])
 			}
 		})
 	}
