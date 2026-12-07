@@ -1904,17 +1904,18 @@ class OrchestratorEngineAdapter:
             if not pipeline_has_proposal:
                 self._startup_down_candidate = None
                 return None
-            peer_up = self._project_peer_startup_scale_up(outcome, worker_counts)
-            if peer_up is not None:
-                self._startup_down_candidate = None
-                return peer_up
-            return self._project_startup_scale_down(
+            down = self._project_startup_scale_down(
                 outcome,
                 worker_counts,
                 batch_replica_floor=(
                     batch_replica_floor if batch_floor_allowed else None
                 ),
             )
+            # A startup cancellation comes first, also while it is still being
+            # observed: a peer scale-up would leave the unwanted startup running.
+            if down is not None or self._startup_down_candidate is not None:
+                return down
+            return self._project_peer_startup_scale_up(outcome, worker_counts)
         self._startup_down_candidate = None
         if (
             not pipeline_has_proposal

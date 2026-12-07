@@ -813,6 +813,24 @@ def test_projection_admits_peer_scale_up_within_budget(budget, expected):
         assert (decision.num_prefill, decision.num_decode) == (expected, None)
 
 
+def test_matured_startup_cancellation_beats_a_peer_scale_up():
+    # S028: decode=1 cancels the pending decode; once it has been observed for
+    # a load interval, a mixed proposal (prefill up, decode cancel) cancels.
+    config = _config()
+    clock = VirtualClock()
+    adapter = OrchestratorEngineAdapter(config, _caps(), clock=clock)
+    counts = _counts()
+    cancel = _outcome(p=1, d=1, explicit=("decode",))
+    mixed = _outcome(p=2, d=1, explicit=("prefill", "decode"))
+    assert adapter._project_scale_to(cancel, counts) is None
+    # While the cancellation is observed, no peer scale-up interrupts it.
+    assert adapter._project_scale_to(mixed, counts) is None
+    clock.advance(config.load_adjustment_interval_seconds)
+    decision = adapter._project_scale_to(mixed, counts)
+    assert decision is not None
+    assert (decision.num_prefill, decision.num_decode) == (None, 1)
+
+
 def test_projection_ignores_a_baseline_echo_of_the_free_pool():
     adapter = OrchestratorEngineAdapter(_config(), _caps(), clock=VirtualClock())
     assert (
