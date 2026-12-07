@@ -867,15 +867,18 @@ async def test_connector_scales_up_the_settled_pool_while_the_peer_starts():
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("unsafe", ["starting_pool", "drain"])
+@pytest.mark.parametrize("unsafe", ["starting_pool", "drain", "adapter_ahead"])
 async def test_connector_refuses_unsafe_writes_while_the_peer_starts(unsafe):
     deployment, pods = _deployment(), _pods()
     role, replicas = SubComponentType.PREFILL, 2
     if unsafe == "starting_pool":
         role, replicas = SubComponentType.DECODE, 3
-    else:
+    elif unsafe == "drain":
         pods[0].metadata.deletion_timestamp = datetime.now(timezone.utc)
     connector = _connector(deployment, pods)
+    if unsafe == "adapter_ahead":
+        # S030: decode's adapter already says 3; the DGD still shows 2.
+        connector.kube_api._test_scale_targets["d"] = 3
     await connector.set_component_replicas(
         [TargetReplica(sub_component_type=role, desired_replicas=replicas)],
         blocking=False,

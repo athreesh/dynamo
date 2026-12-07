@@ -1735,7 +1735,8 @@ class KubernetesConnector(PlannerConnector):
             return False
         _, unstable = self.kube_api.non_planner_components_stable(deployment)
         return (
-            self.kube_api.is_spec_generation_observed(deployment)
+            self._pending_targets_propagated(deployment, pending)
+            and self.kube_api.is_spec_generation_observed(deployment)
             and not self.kube_api.has_terminating_pods(pods)
             and self.kube_api.pcsg_pods_within_desired_replicas(deployment, pods)
             and phase in (None, "", "Completed")
@@ -1746,6 +1747,31 @@ class KubernetesConnector(PlannerConnector):
                 for plan in mutations
             )
         )
+
+    def _pending_targets_propagated(
+        self, deployment: dict, pending: dict[str, int]
+    ) -> bool:
+        """Whether every starting component's ScalingAdapter target is the one
+        the DGD shows. The GPU budget was checked against that target; a newer
+        one not yet in the DGD could take the total over it (S030)."""
+        components = get_components_by_name(deployment)
+        for name in pending:
+            spec = components.get(name) or {}
+            if "scalingAdapter" not in spec:
+                continue
+            try:
+                adapter = self.kube_api.get_service_scaling_adapter(
+                    self.graph_deployment_name, name
+                )
+                if self._scaling_adapter_rejection(deployment, name, adapter):
+                    return False
+                target = self.kube_api.get_scaling_adapter_desired_replicas(adapter)
+            except Exception as exc:
+                logger.info("Cannot read the %s ScalingAdapter target: %s", name, exc)
+                return False
+            if target != spec.get("replicas"):
+                return False
+        return True
 
     def _unready_recovery_dgd_rejection(self, deployment: dict) -> str | None:
         """Reject unsafe parent snapshots before reading any DGDSA target."""
