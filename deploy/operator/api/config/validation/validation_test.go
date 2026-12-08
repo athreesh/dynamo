@@ -421,9 +421,12 @@ func TestValidateKaiSchedulerName(t *testing.T) {
 
 func TestValidateOperatorConfiguration_PreflightImageRegistries(t *testing.T) {
 	cfg := validConfig()
-	cfg.Security.PreflightImageRegistries = []string{"nvcr.io", "docker.io", "", "myregistry"}
+	cfg.Security.PreflightImageRegistries = []string{"nvcr.io", "docker.io", "", "https://user:s3cret@nvcr.io"}
 	errs := ValidateOperatorConfiguration(cfg)
 	if len(errs) != 2 || errs[0].Field != "security.preflightImageRegistries[2]" || errs[1].Field != "security.preflightImageRegistries[3]" {
-		t.Fatalf("errors = %v; want the blank and unqualified entries rejected", errs)
+		t.Fatalf("errors = %v; want the blank and URL entries rejected", errs)
+	}
+	if text := errs.ToAggregate().Error(); strings.Contains(text, "s3cret") || !strings.Contains(text, "not a registry host") {
+		t.Fatalf("error text %q must name the syntax but not the value", text)
 	}
 }

@@ -88,7 +88,8 @@ func RegistryHost(entry string) (string, error) {
 	parsed, err := url.Parse("https://" + entry)
 	if entry == "" || err != nil || parsed.Host != entry || parsed.Hostname() == "" ||
 		!strings.Contains(parsed.Hostname(), ".") && parsed.Port() == "" && entry != "localhost" {
-		return "", fmt.Errorf("%q is not a registry host (want host or host:port, e.g. nvcr.io)", entry)
+		// The value is left out: a pasted registry URL can carry credentials.
+		return "", fmt.Errorf("not a registry host (want host or host:port, e.g. nvcr.io)")
 	}
 	return entry, nil
 }

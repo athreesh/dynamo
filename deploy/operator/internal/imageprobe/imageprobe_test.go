@@ -196,3 +196,9 @@ func TestProbeSendsNothingToUntrustedHosts(t *testing.T) {
 		t.Fatalf("the foreign host received %d requests", foreignHits)
 	}
 }
+
+func TestRegistryHostErrorOmitsValue(t *testing.T) {
+	if _, err := RegistryHost("https://user:s3cret@nvcr.io"); err == nil || strings.Contains(err.Error(), "s3cret") {
+		t.Fatalf("error %v must not echo the entry", err)
+	}
+}

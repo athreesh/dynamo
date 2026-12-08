@@ -56,7 +56,8 @@ func validateSecurity(security *configv1alpha1.SecurityConfiguration, fldPath *f
 	var errs field.ErrorList
 	for i, entry := range security.PreflightImageRegistries {
 		if _, err := imageprobe.RegistryHost(entry); err != nil {
-			errs = append(errs, field.Invalid(fldPath.Child("preflightImageRegistries").Index(i), entry, err.Error()))
+			// OmitValueType keeps the entry out of the startup error; it may hold credentials.
+			errs = append(errs, field.Invalid(fldPath.Child("preflightImageRegistries").Index(i), field.OmitValueType{}, err.Error()))
 		}
 	}
 	return errs
