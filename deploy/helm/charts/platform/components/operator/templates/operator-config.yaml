@@ -219,6 +219,10 @@ data:
     gpu:
       discoveryEnabled: {{ .Values.gpuDiscovery.enabled }}
     {{- end }}
+    {{- with .Values.candidatePreflight.imageRegistries }}
+    security:
+      preflightImageRegistries: {{ toJson . }}
+    {{- end }}
     lpx:
       enabled: {{ .Values.lpx.enabled }}
       {{- with .Values.lpx.modelRegistryURL }}

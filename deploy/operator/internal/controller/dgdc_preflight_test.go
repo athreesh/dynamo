@@ -6,7 +6,9 @@
 package controller
 
 import (
+	"context"
 	"encoding/json"
+	"net/http"
 	"strings"
 	"testing"
 
@@ -133,9 +135,9 @@ func TestDGDCPreflightUsesStatedCapacityWhenNodesReportNoGPUs(t *testing.T) {
 	facts := preflightFactsWith(map[string]bool{"PersistentVolumeClaim/model-cache": true}, 0)
 	stated := map[string]string{dgdcNodeGPUsAnnotation: "8"}
 	condition, _ := dgdcPreflight(preflightSpec(t, efaLimits, ""), stated, facts)
-	if strings.Contains(condition.Message, "GPU fit (") ||
-		!strings.Contains(condition.Message, "cluster profile's 8 GPUs per node, not live capacity") {
-		t.Fatalf("condition = %+v, want GPU fit checked against the stated capacity", condition)
+	if condition.Status != metav1.ConditionUnknown || strings.Contains(condition.Message, "GPU fit (") ||
+		!strings.Contains(condition.Message, "current GPU availability") {
+		t.Fatalf("condition = %+v, want the size bound met and current availability unchecked", condition)
 	}
 	condition, _ = dgdcPreflight(preflightSpec(t, `{"nvidia.com/gpu":"16","vpc.amazonaws.com/efa":"16"}`, ""), stated, facts)
 	if condition.Reason != dgdcPreflightReasonInsufficientGPU || !strings.Contains(condition.Message, "cluster profile states 8 per node") {
@@ -148,3 +150,25 @@ func TestDGDCPreflightUsesStatedCapacityWhenNodesReportNoGPUs(t *testing.T) {
 		t.Fatalf("condition = %+v, want live nodes to win", condition)
 	}
 }
+
+func TestDGDCPreflightContactsOnlyApprovedRegistries(t *testing.T) {
+	r := &DynamoGraphDeploymentCandidatePreflightReconciler{ImageRegistries: []string{"nvcr.io", "docker.io"}}
+	for registry, want := range map[string]bool{"nvcr.io": true, "registry-1.docker.io": true, "ghcr.io": false, "10.0.0.1:443": false} {
+		if got := r.approvedRegistry(registry); got != want {
+			t.Errorf("approvedRegistry(%q) = %v", registry, got)
+		}
+	}
+	// The prober rejects before any request: no HTTP client call can happen for an unapproved host.
+	r.HTTPClient = &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		t.Fatalf("unexpected request to %s", req.URL)
+		return nil, nil
+	})}
+	result := r.imageProber(context.Background(), "dgdr")("evil.example:8443/x:1")
+	if result.Definite || !strings.Contains(result.Detail, "not contacted") {
+		t.Fatalf("result = %+v; want undecided and not contacted", result)
+	}
+}
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(req *http.Request) (*http.Response, error) { return f(req) }

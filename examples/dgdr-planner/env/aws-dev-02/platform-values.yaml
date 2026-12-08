@@ -10,6 +10,9 @@ dynamo-operator:
       resources:
         limits: {cpu: "1", memory: 2Gi}
         requests: {cpu: 250m, memory: 512Mi}
+  # Candidate preflight checks image pullability only against these registries.
+  candidatePreflight:
+    imageRegistries: [nvcr.io, ghcr.io]
 global:
   etcd: {install: false}
   nats: {install: false}

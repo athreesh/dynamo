@@ -189,9 +189,6 @@ func dgdcPreflight(spec map[string]any, annotations map[string]string, facts dgd
 	nodeGPUs, nodeSource := facts.maxNodeGPUs, "the largest node has %d allocatable"
 	if stated, err := strconv.ParseInt(annotations[dgdcNodeGPUsAnnotation], 10, 64); nodeGPUs == 0 && err == nil && stated > 0 {
 		nodeGPUs, nodeSource = stated, "the cluster profile states %d per node"
-		if maxWorkerGPUs > 0 {
-			notes = append(notes, fmt.Sprintf("GPU fit checked against the cluster profile's %d GPUs per node, not live capacity", stated))
-		}
 	}
 	switch {
 	case maxWorkerGPUs == 0:
@@ -201,6 +198,11 @@ func dgdcPreflight(spec map[string]any, annotations map[string]string, facts dgd
 		problems = append(problems, dgdcPreflightProblem{dgdcPreflightReasonInsufficientGPU, fmt.Sprintf(
 			"worker %s needs %d GPUs on one node but "+nodeSource,
 			maxWorker, maxWorkerGPUs, nodeGPUs)})
+	}
+	// Both sources bound one worker's size. Neither knows the GPUs free now or whether all
+	// workers fit together, so current availability stays a required, unchecked check.
+	if maxWorkerGPUs > 0 {
+		unchecked = append(unchecked, "current GPU availability (free GPUs on eligible nodes for all workers together)")
 	}
 	if clamp := annotations[dgdcContextClampAnnotation]; clamp != "" {
 		notes = append(notes, "context clamped: "+clamp)
@@ -328,6 +330,9 @@ type DynamoGraphDeploymentCandidatePreflightReconciler struct {
 	APIReader client.Reader
 	// HTTPClient reaches image registries; nil leaves image pullability unchecked.
 	HTTPClient *http.Client
+	// ImageRegistries are the platform-approved registry hosts preflight may contact; images
+	// elsewhere stay unchecked, so a Candidate cannot direct the operator's requests.
+	ImageRegistries []string
 
 	probeMu    sync.Mutex
 	probeCache map[string]dgdcImageProbe
@@ -422,6 +427,9 @@ func (r *DynamoGraphDeploymentCandidatePreflightReconciler) imageProber(ctx cont
 		if err != nil {
 			return imageprobe.Result{Definite: true, Detail: err.Error()}
 		}
+		if !r.approvedRegistry(ref.Registry) {
+			return imageprobe.Result{Detail: "registry " + ref.Registry + " is not in security.preflightImageRegistries; not contacted"}
+		}
 		if !loaded {
 			loaded = true
 			secrets := &corev1.SecretList{}
@@ -450,6 +458,17 @@ func (r *DynamoGraphDeploymentCandidatePreflightReconciler) imageProber(ctx cont
 		}
 		return result
 	}
+}
+
+// approvedRegistry matches a parsed registry host against ImageRegistries, normalized the same
+// way (docker.io is registry-1.docker.io).
+func (r *DynamoGraphDeploymentCandidatePreflightReconciler) approvedRegistry(registry string) bool {
+	for _, entry := range r.ImageRegistries {
+		if ref, err := imageprobe.Parse(entry + "/probe"); err == nil && ref.Registry == registry {
+			return true
+		}
+	}
+	return false
 }
 
 func (r *DynamoGraphDeploymentCandidatePreflightReconciler) maxNodeGPUs(ctx context.Context) (int64, error) {

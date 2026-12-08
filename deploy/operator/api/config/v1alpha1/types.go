@@ -563,4 +563,9 @@ type SecurityConfiguration struct {
 	// +kubebuilder:default=false
 	// +optional
 	EnableHTTP2 bool `json:"enableHTTP2"`
+	// PreflightImageRegistries are the registry hosts (e.g. nvcr.io, ghcr.io) the
+	// DynamoGraphDeploymentCandidate preflight may contact to check image pullability. Images
+	// on other registries are left unchecked; empty means no registry is contacted.
+	// +optional
+	PreflightImageRegistries []string `json:"preflightImageRegistries,omitempty"`
 }

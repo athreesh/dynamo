@@ -48,6 +48,11 @@ upgradePreflight:
       unsupportedDowngradeOverride: ""
 
 # The LPX scheduler and its CRDs must be installed separately.
+# Registry hosts the DynamoGraphDeploymentCandidate preflight may contact (manifest HEAD with
+# the namespace's pull secrets) to check image pullability, e.g. [nvcr.io, ghcr.io]. Images
+# on other registries stay "not checked"; empty contacts none.
+candidatePreflight:
+  imageRegistries: []
 lpx:
   # -- EXPERIMENTAL: Enable the Dynamo operator's LPX integration. Startup requires the
   # externally installed scheduling.lpu.nvidia.com/v1alpha1 LpuPipelineRequest API.
