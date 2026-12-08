@@ -675,7 +675,16 @@ class PlannerScalingState(LoadScalingMixin, ThroughputScalingMixin):
                 self._startup_since[pool] = (since, ready_before, ready + pending, None)
                 continue
             if start is None:
-                if not scaling:
+                held = self._startup_suspended.get(pool)
+                if (
+                    held is not None
+                    and pool not in self._startup_raised
+                    and ready > held[1]
+                ):
+                    # The held startup became Ready while a gap hid it (S046).
+                    del self._startup_suspended[pool]
+                    self._record_scale_up(pool, now - held[0])
+                elif not scaling:
                     self._startup_suspended.pop(pool, None)
                 continue
             since, ready_before, target, end = start
@@ -695,12 +704,14 @@ class PlannerScalingState(LoadScalingMixin, ThroughputScalingMixin):
                     self._startup_suspended[pool] = start
                 continue
             end = now if ready >= target else end
-            took = end - since
-            self._observed_scale_up_s = max(self._observed_scale_up_s, took)
-            logger.info(
-                f"Scale-up of {pool} took {took:.0f} s from pending to Ready; "
-                f"scale-up lead time is now {self._scale_up_lead_s():.0f} s"
-            )
+            self._record_scale_up(pool, end - since)
+
+    def _record_scale_up(self, pool: str, took: float) -> None:
+        self._observed_scale_up_s = max(self._observed_scale_up_s, took)
+        logger.info(
+            f"Scale-up of {pool} took {took:.0f} s from pending to Ready; "
+            f"scale-up lead time is now {self._scale_up_lead_s():.0f} s"
+        )
 
     def _scale_up_lead_s(self) -> float:
         return max(self._config.scale_up_lead_seconds, self._observed_scale_up_s)
