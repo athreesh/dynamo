@@ -32,6 +32,19 @@ func TestParse(t *testing.T) {
 	}
 }
 
+func TestRegistryHost(t *testing.T) {
+	for entry, want := range map[string]string{
+		"nvcr.io": "nvcr.io", "docker.io": "registry-1.docker.io", "localhost:5000": "localhost:5000",
+		"10.0.0.1:443": "10.0.0.1:443", "": "", " ": "", "myregistry": "", "https://nvcr.io": "",
+		"nvcr.io/nvidia": "", "u@nvcr.io": "", " nvcr.io": "",
+	} {
+		got, err := RegistryHost(entry)
+		if got != want || (want == "") != (err != nil) {
+			t.Errorf("RegistryHost(%q) = %q, %v; want %q", entry, got, err, want)
+		}
+	}
+}
+
 func TestCredentialsFor(t *testing.T) {
 	auth := base64.StdEncoding.EncodeToString([]byte("u:p"))
 	configs := [][]byte{[]byte(`{"auths":{"https://nvcr.io":{"auth":"` + auth + `"},"ghcr.io":{"username":"g","password":"h"}}}`)}

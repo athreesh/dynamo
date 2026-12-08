@@ -77,6 +77,22 @@ func Parse(image string) (Reference, error) {
 	return Reference{Registry: registry, Repository: repository, Reference: ref}, nil
 }
 
+// RegistryHost normalizes an explicit registry authority (host or host:port) such as an
+// allowlist entry. Unlike Parse it applies no default: blank, unqualified ("myregistry"),
+// schemed or path-bearing values are errors. The Docker Hub aliases map to registry-1.docker.io.
+func RegistryHost(entry string) (string, error) {
+	switch entry {
+	case "docker.io", "index.docker.io", "registry-1.docker.io":
+		return "registry-1.docker.io", nil
+	}
+	parsed, err := url.Parse("https://" + entry)
+	if entry == "" || err != nil || parsed.Host != entry || parsed.Hostname() == "" ||
+		!strings.Contains(parsed.Hostname(), ".") && parsed.Port() == "" && entry != "localhost" {
+		return "", fmt.Errorf("%q is not a registry host (want host or host:port, e.g. nvcr.io)", entry)
+	}
+	return entry, nil
+}
+
 // CredentialsFor collects every credential for a registry host from dockerconfigjson
 // documents, matching "host", "https://host" and Docker Hub's legacy key, in document order
 // (a kubelet tries each pull secret in turn).

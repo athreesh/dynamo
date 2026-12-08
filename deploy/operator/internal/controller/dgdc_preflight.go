@@ -460,11 +460,11 @@ func (r *DynamoGraphDeploymentCandidatePreflightReconciler) imageProber(ctx cont
 	}
 }
 
-// approvedRegistry matches a parsed registry host against ImageRegistries, normalized the same
-// way (docker.io is registry-1.docker.io).
+// approvedRegistry matches a parsed registry host against ImageRegistries. Entries must be
+// explicit hosts (config validation rejects others); an invalid one approves nothing.
 func (r *DynamoGraphDeploymentCandidatePreflightReconciler) approvedRegistry(registry string) bool {
 	for _, entry := range r.ImageRegistries {
-		if ref, err := imageprobe.Parse(entry + "/probe"); err == nil && ref.Registry == registry {
+		if host, err := imageprobe.RegistryHost(entry); err == nil && host == registry {
 			return true
 		}
 	}

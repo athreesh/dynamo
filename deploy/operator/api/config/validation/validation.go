@@ -23,6 +23,7 @@ import (
 	"strings"
 
 	configv1alpha1 "github.com/ai-dynamo/dynamo/deploy/operator/api/config/v1alpha1"
+	"github.com/ai-dynamo/dynamo/deploy/operator/internal/imageprobe"
 	kubevalidation "k8s.io/apimachinery/pkg/util/validation"
 	"k8s.io/apimachinery/pkg/util/validation/field"
 )
@@ -45,7 +46,20 @@ func ValidateOperatorConfiguration(config *configv1alpha1.OperatorConfiguration)
 		validateOrchestrators(&config.Orchestrators, field.NewPath("orchestrators")),
 		validateIngress(&config.Ingress, field.NewPath("ingress")),
 		validateServiceMesh(&config.ServiceMesh, field.NewPath("serviceMesh")),
+		validateSecurity(&config.Security, field.NewPath("security")),
 	)
+}
+
+// validateSecurity requires every preflight registry to be an explicit host, so a blank or
+// mistyped entry fails at startup instead of approving a default registry.
+func validateSecurity(security *configv1alpha1.SecurityConfiguration, fldPath *field.Path) field.ErrorList {
+	var errs field.ErrorList
+	for i, entry := range security.PreflightImageRegistries {
+		if _, err := imageprobe.RegistryHost(entry); err != nil {
+			errs = append(errs, field.Invalid(fldPath.Child("preflightImageRegistries").Index(i), entry, err.Error()))
+		}
+	}
+	return errs
 }
 
 func validateServer(server *configv1alpha1.ServerConfiguration, fldPath *field.Path) field.ErrorList {

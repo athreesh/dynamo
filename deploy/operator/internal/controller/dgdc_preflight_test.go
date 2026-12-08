@@ -153,6 +153,10 @@ func TestDGDCPreflightUsesStatedCapacityWhenNodesReportNoGPUs(t *testing.T) {
 
 func TestDGDCPreflightContactsOnlyApprovedRegistries(t *testing.T) {
 	r := &DynamoGraphDeploymentCandidatePreflightReconciler{ImageRegistries: []string{"nvcr.io", "docker.io"}}
+	unqualified := &DynamoGraphDeploymentCandidatePreflightReconciler{ImageRegistries: []string{"", "myregistry"}}
+	if unqualified.approvedRegistry("registry-1.docker.io") {
+		t.Fatal("blank or unqualified entries must not approve Docker Hub")
+	}
 	for registry, want := range map[string]bool{"nvcr.io": true, "registry-1.docker.io": true, "ghcr.io": false, "10.0.0.1:443": false} {
 		if got := r.approvedRegistry(registry); got != want {
 			t.Errorf("approvedRegistry(%q) = %v", registry, got)

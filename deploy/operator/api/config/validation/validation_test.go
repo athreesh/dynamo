@@ -418,3 +418,12 @@ func TestValidateKaiSchedulerName(t *testing.T) {
 		})
 	}
 }
+
+func TestValidateOperatorConfiguration_PreflightImageRegistries(t *testing.T) {
+	cfg := validConfig()
+	cfg.Security.PreflightImageRegistries = []string{"nvcr.io", "docker.io", "", "myregistry"}
+	errs := ValidateOperatorConfiguration(cfg)
+	if len(errs) != 2 || errs[0].Field != "security.preflightImageRegistries[2]" || errs[1].Field != "security.preflightImageRegistries[3]" {
+		t.Fatalf("errors = %v; want the blank and unqualified entries rejected", errs)
+	}
+}
