@@ -48,7 +48,20 @@ func ValidateOperatorConfiguration(config *configv1alpha1.OperatorConfiguration)
 		validateServiceMesh(&config.ServiceMesh, field.NewPath("serviceMesh")),
 		validateSecurity(&config.Security, field.NewPath("security")),
 		validateGPU(&config.GPU, field.NewPath("gpu")),
+		validateArgumentCheckImages(config.Security.PreflightArgumentCheckImages, field.NewPath("security", "preflightArgumentCheckImages")),
 	)
+}
+
+// validateArgumentCheckImages requires every argument-check runtime to be pinned by digest.
+func validateArgumentCheckImages(images []string, fldPath *field.Path) field.ErrorList {
+	var errs field.ErrorList
+	for i, image := range images {
+		tagged, digest, ok := strings.Cut(image, "@sha256:")
+		if !ok || len(digest) != 64 || !strings.Contains(tagged[strings.LastIndex(tagged, "/")+1:], ":") {
+			errs = append(errs, field.Invalid(fldPath.Index(i), image, "must be repository:tag@sha256:<64 hex digits>"))
+		}
+	}
+	return errs
 }
 
 // validateGPU requires the availability ConfigMap, when set, to be "namespace/name".

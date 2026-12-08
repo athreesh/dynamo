@@ -431,6 +431,16 @@ func TestValidateOperatorConfiguration_PreflightImageRegistries(t *testing.T) {
 	}
 }
 
+func TestValidateOperatorConfiguration_ArgumentCheckImagesArePinned(t *testing.T) {
+	digest := strings.Repeat("a", 64)
+	cfg := validConfig()
+	cfg.Security.PreflightArgumentCheckImages = []string{"nvcr.io/vllm:1@sha256:" + digest, "nvcr.io/vllm:1", "nvcr.io/vllm@sha256:" + digest}
+	errs := ValidateOperatorConfiguration(cfg)
+	if len(errs) != 2 || errs[0].Field != "security.preflightArgumentCheckImages[1]" || errs[1].Field != "security.preflightArgumentCheckImages[2]" {
+		t.Fatalf("errors = %v; want the unpinned and untagged entries rejected", errs)
+	}
+}
+
 func TestValidateOperatorConfiguration_GPUAvailabilityConfigMap(t *testing.T) {
 	for value, ok := range map[string]bool{"": true, "dynamo-system/gpu-availability": true, "gpu-availability": false, "Bad_NS/x": false} {
 		cfg := validConfig()

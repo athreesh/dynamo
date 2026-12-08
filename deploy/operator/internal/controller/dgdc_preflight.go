@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -18,6 +19,7 @@ import (
 
 	nvidiacomv1beta2 "github.com/ai-dynamo/dynamo/deploy/operator/api/v1beta2"
 	"github.com/ai-dynamo/dynamo/deploy/operator/internal/imageprobe"
+	"github.com/go-logr/logr"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
@@ -84,6 +86,10 @@ type dgdcGPUNode struct {
 	Labels      map[string]string `json:"labels,omitempty"`
 	Allocatable int64             `json:"allocatable"`
 	Free        int64             `json:"free"`
+	// Unschedulable (cordoned) and NoSchedule/NoExecute Taints exclude the node for pods that
+	// do not tolerate them.
+	Unschedulable bool           `json:"unschedulable,omitempty"`
+	Taints        []corev1.Taint `json:"taints,omitempty"`
 }
 
 // dgdcGPUPods is one component's GPU pods: how many, GPUs each, and where they may run.
@@ -91,6 +97,7 @@ type dgdcGPUPods struct {
 	component    string
 	count, gpus  int64
 	nodeSelector map[string]string
+	tolerations  []corev1.Toleration
 }
 
 type dgdcPreflightProblem struct {
@@ -115,6 +122,7 @@ func dgdcPreflight(spec map[string]any, annotations map[string]string, facts dgd
 	var workersWithoutRDMA []string
 	var maxWorkerGPUs int64
 	var gpuPods []dgdcGPUPods
+	var affinityWorkers []string
 	maxWorker := ""
 	for _, raw := range components {
 		component, ok := raw.(map[string]any)
@@ -163,7 +171,14 @@ func dgdcPreflight(spec map[string]any, annotations map[string]string, facts dgd
 				for key, value := range nestedMap(podSpec, "nodeSelector") {
 					selector[key], _ = value.(string)
 				}
-				gpuPods = append(gpuPods, dgdcGPUPods{name, count, gpus, selector})
+				var tolerations []corev1.Toleration
+				if raw, err := json.Marshal(podSpec["tolerations"]); err == nil {
+					_ = json.Unmarshal(raw, &tolerations)
+				}
+				if len(nestedMap(podSpec, "affinity", "nodeAffinity")) > 0 {
+					affinityWorkers = append(affinityWorkers, name)
+				}
+				gpuPods = append(gpuPods, dgdcGPUPods{name, count, gpus, selector, tolerations})
 			}
 			if kind == "prefill" || kind == "decode" {
 				rdma := false
@@ -259,6 +274,8 @@ func dgdcPreflight(spec map[string]any, annotations map[string]string, facts dgd
 	case maxWorkerGPUs == 0:
 	case facts.availability != "":
 		unchecked = append(unchecked, "current GPU availability ("+facts.availability+")")
+	case len(affinityWorkers) > 0:
+		unchecked = append(unchecked, "current GPU availability (node affinity of "+strings.Join(affinityWorkers, ", ")+" is not evaluated)")
 	default:
 		if unplaced := unplacedGPUPods(gpuPods, facts.gpuNodes); unplaced != "" {
 			problems = append(problems, dgdcPreflightProblem{dgdcPreflightReasonGPUsBusy, unplaced +
@@ -288,8 +305,8 @@ func dgdcPreflight(spec map[string]any, annotations map[string]string, facts dgd
 }
 
 // unplacedGPUPods places every GPU pod, largest first, on the first eligible node with enough
-// free GPUs, and describes the pods that do not fit ("" when all do). Taints and affinity are
-// not evaluated; nodeSelector is.
+// free GPUs, and describes the pods that do not fit ("" when all do). nodeSelector, taints and
+// cordons are evaluated; callers leave pods with node affinity unchecked.
 func unplacedGPUPods(pods []dgdcGPUPods, nodes []dgdcGPUNode) string {
 	free := make([]int64, len(nodes))
 	var total int64
@@ -304,7 +321,7 @@ func unplacedGPUPods(pods []dgdcGPUPods, nodes []dgdcGPUNode) string {
 		for n := int64(0); n < pod.count; n++ {
 			placed := false
 			for i, node := range nodes {
-				if free[i] >= pod.gpus && labelsMatch(node.Labels, pod.nodeSelector) {
+				if free[i] >= pod.gpus && labelsMatch(node.Labels, pod.nodeSelector) && tolerates(node, pod.tolerations) {
 					free[i] -= pod.gpus
 					placed = true
 					break
@@ -323,6 +340,26 @@ func unplacedGPUPods(pods []dgdcGPUPods, nodes []dgdcGPUNode) string {
 	}
 	return fmt.Sprintf("no free GPUs now for %s; %d GPUs are free across %d GPU nodes",
 		strings.Join(unplaced, ", "), total, len(nodes))
+}
+
+// tolerates reports whether pods with these tolerations may be scheduled on the node; a
+// cordoned node carries the node.kubernetes.io/unschedulable taint.
+func tolerates(node dgdcGPUNode, tolerations []corev1.Toleration) bool {
+	taints := node.Taints
+	if node.Unschedulable {
+		taints = append(slices.Clone(taints), corev1.Taint{Key: corev1.TaintNodeUnschedulable, Effect: corev1.TaintEffectNoSchedule})
+	}
+	for i := range taints {
+		if taints[i].Effect == corev1.TaintEffectPreferNoSchedule {
+			continue
+		}
+		if !slices.ContainsFunc(tolerations, func(t corev1.Toleration) bool {
+			return t.ToleratesTaint(logr.Discard(), &taints[i], false)
+		}) {
+			return false
+		}
+	}
+	return true
 }
 
 func labelsMatch(labels, selector map[string]string) bool {
@@ -445,8 +482,9 @@ type DynamoGraphDeploymentCandidatePreflightReconciler struct {
 	// GPUAvailabilityConfigMap ("namespace/name") holds a per-node free-GPU report to use
 	// instead of listing nodes and pods, for operators that cannot see every pod.
 	GPUAvailabilityConfigMap string
-	// ArgumentCheck runs one CPU pod per Candidate that parses its vLLM worker arguments.
-	ArgumentCheck bool
+	// ArgumentCheckImages are the digest-pinned runtimes the argument check may run; empty
+	// disables it. See security.preflightArgumentCheckImages.
+	ArgumentCheckImages []string
 
 	probeMu    sync.Mutex
 	probeCache map[string]dgdcImageProbe
@@ -622,7 +660,8 @@ func (r *DynamoGraphDeploymentCandidatePreflightReconciler) gpuNodes(ctx context
 			continue
 		}
 		result = append(result, dgdcGPUNode{Name: node.Name, Labels: node.Labels,
-			Allocatable: quantity.Value(), Free: max(0, quantity.Value()-used[node.Name])})
+			Allocatable: quantity.Value(), Free: max(0, quantity.Value()-used[node.Name]),
+			Unschedulable: node.Spec.Unschedulable, Taints: node.Spec.Taints})
 	}
 	if len(result) == 0 {
 		return nil, "no visible node reports nvidia.com/gpu", nil

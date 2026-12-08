@@ -210,6 +210,17 @@ func TestDGDCPreflightPlacesAllGPUWorkersOnFreeGPUs(t *testing.T) {
 		"no free GPUs now for 1 of 1 prefill pods (4 GPUs each); 10 GPUs are free across 2 GPU nodes")
 	check([]dgdcGPUNode{{Name: "a", Labels: map[string]string{"pool": "a"}, Allocatable: 8, Free: 8},
 		{Name: "b", Allocatable: 8, Free: 3}}, dgdcPreflightReasonGPUsBusy, "1 of 2 decode pods")
+	// An idle node is ineligible when cordoned or tainted, unless the pods tolerate it.
+	cordoned := []dgdcGPUNode{{Name: "a", Labels: map[string]string{"pool": "a"}, Allocatable: 8, Free: 8, Unschedulable: true},
+		{Name: "b", Allocatable: 8, Free: 8}}
+	check(cordoned, dgdcPreflightReasonGPUsBusy, "1 of 1 prefill pods")
+	tainted := []dgdcGPUNode{{Name: "a", Labels: map[string]string{"pool": "a"}, Allocatable: 8, Free: 8,
+		Taints: []corev1.Taint{{Key: "maint", Effect: corev1.TaintEffectNoSchedule}}}, {Name: "b", Allocatable: 8, Free: 8}}
+	check(tainted, dgdcPreflightReasonGPUsBusy, "1 of 1 prefill pods")
+	nestedMap(components[1].(map[string]any), "podTemplate", "spec")["tolerations"] = []any{map[string]any{"key": "maint", "operator": "Exists"}}
+	check(tainted, dgdcPreflightReasonIncomplete, "not checked")
+	nestedMap(components[1].(map[string]any), "podTemplate", "spec")["affinity"] = map[string]any{"nodeAffinity": map[string]any{"x": 1}}
+	check(tainted, dgdcPreflightReasonIncomplete, "node affinity of prefill is not evaluated")
 	facts.availability = "the report is 5m0s old"
 	check(nil, dgdcPreflightReasonIncomplete, "current GPU availability (the report is 5m0s old)")
 }

@@ -13,7 +13,6 @@ import (
 	"strings"
 
 	nvidiacomv1beta2 "github.com/ai-dynamo/dynamo/deploy/operator/api/v1beta2"
-	"github.com/ai-dynamo/dynamo/deploy/operator/internal/imageprobe"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/resource"
@@ -99,11 +98,24 @@ func argCheckContainers(spec map[string]any) ([]corev1.Container, []string) {
 	return containers, unsupported
 }
 
+// pinnedRuntime returns the approved "repository:tag@sha256:digest" entry for image, matched
+// by its repository:tag or exactly, or "" when the image is not approved.
+func pinnedRuntime(image string, approved []string) string {
+	for _, entry := range approved {
+		tagged, _, ok := strings.Cut(entry, "@sha256:")
+		if ok && (image == entry || image == tagged) {
+			return entry
+		}
+	}
+	return ""
+}
+
 // argCheck runs (once per Candidate, whose spec is immutable) a CPU pod owned by the Candidate
-// and reads its container results. Images outside the approved registries are not run.
+// and reads its container results. Only platform-approved, digest-pinned runtimes are run:
+// the Candidate chooses which approved runtime, never the executed code.
 func (r *DynamoGraphDeploymentCandidatePreflightReconciler) argCheck(ctx context.Context,
 	candidate *nvidiacomv1beta2.DynamoGraphDeploymentCandidate, spec map[string]any) (*dgdcArgCheck, error) {
-	if !r.ArgumentCheck {
+	if len(r.ArgumentCheckImages) == 0 {
 		return nil, nil
 	}
 	containers, unsupported := argCheckContainers(spec)
@@ -114,11 +126,14 @@ func (r *DynamoGraphDeploymentCandidatePreflightReconciler) argCheck(ctx context
 	if len(containers) == 0 {
 		return result, nil
 	}
-	for _, container := range containers {
-		if ref, err := imageprobe.Parse(container.Image); err != nil || !r.approvedRegistry(ref.Registry) {
-			result.undecided = append(result.undecided, "image "+container.Image+" is not from an approved registry; not run")
+	for i := range containers {
+		pinned := pinnedRuntime(containers[i].Image, r.ArgumentCheckImages)
+		if pinned == "" {
+			result.undecided = append(result.undecided, "image "+containers[i].Image+
+				" is not in security.preflightArgumentCheckImages; not run")
 			return result, nil
 		}
+		containers[i].Image = pinned
 	}
 	pod := &corev1.Pod{}
 	key := types.NamespacedName{Namespace: candidate.Namespace, Name: "dgdc-args-" + string(candidate.UID)}

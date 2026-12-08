@@ -573,8 +573,11 @@ type SecurityConfiguration struct {
 	// on other registries are left unchecked; empty means no registry is contacted.
 	// +optional
 	PreflightImageRegistries []string `json:"preflightImageRegistries,omitempty"`
-	// PreflightArgumentCheck lets Candidate preflight run one CPU pod per Candidate, in the
-	// worker image (only from PreflightImageRegistries), that parses the engine arguments.
+	// PreflightArgumentCheckImages are the platform-approved vLLM runtime images, each pinned
+	// as "repository:tag@sha256:digest", that Candidate preflight may run (one CPU pod per
+	// Candidate) to parse engine arguments. A worker whose image is the entry's repository:tag
+	// or the entry itself is checked with the pinned digest; any other image is never run.
+	// Empty disables the check.
 	// +optional
-	PreflightArgumentCheck bool `json:"preflightArgumentCheck,omitempty"`
+	PreflightArgumentCheckImages []string `json:"preflightArgumentCheckImages,omitempty"`
 }

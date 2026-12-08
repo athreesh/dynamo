@@ -50,14 +50,21 @@ func TestArgCheckRunsOnePodAndReadsItsResult(t *testing.T) {
 	candidate := &nvidiacomv1beta2.DynamoGraphDeploymentCandidate{ObjectMeta: metav1.ObjectMeta{Name: "c", Namespace: "dgdr", UID: "u1"}}
 	pull := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "ngc", Namespace: "dgdr"}, Type: corev1.SecretTypeDockerConfigJson}
 	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(candidate, pull).Build()
-	r := &DynamoGraphDeploymentCandidatePreflightReconciler{Client: c, APIReader: c, ImageRegistries: []string{"nvcr.io"}}
+	r := &DynamoGraphDeploymentCandidatePreflightReconciler{Client: c, APIReader: c}
+	pinned := "nvcr.io/vllm:1@sha256:" + strings.Repeat("a", 64)
 	ctx := context.Background()
 	if got, _ := r.argCheck(ctx, candidate, argCheckSpec(t, "nvcr.io/vllm:1")); got != nil {
 		t.Fatalf("disabled check returned %+v", got)
 	}
-	r.ArgumentCheck = true
-	if got, _ := r.argCheck(ctx, candidate, argCheckSpec(t, "evil.example/vllm:1")); !strings.Contains(strings.Join(got.undecided, ";"), "not run") {
-		t.Fatalf("unapproved image: %+v", got)
+	r.ArgumentCheckImages = []string{pinned}
+	// Another repository or tag on the same registry is never run, and creates no pod.
+	for _, image := range []string{"nvcr.io/other:1", "nvcr.io/vllm:2", "evil.example/vllm:1"} {
+		if got, _ := r.argCheck(ctx, candidate, argCheckSpec(t, image)); !strings.Contains(strings.Join(got.undecided, ";"), "not run") {
+			t.Fatalf("unapproved image %s: %+v", image, got)
+		}
+	}
+	if pods := (&corev1.PodList{}); c.List(ctx, pods) != nil || len(pods.Items) != 0 {
+		t.Fatalf("unapproved images created pods: %+v", pods.Items)
 	}
 	got, err := r.argCheck(ctx, candidate, argCheckSpec(t, "nvcr.io/vllm:1"))
 	if err != nil || !strings.Contains(strings.Join(got.undecided, ";"), "check pod started") {
@@ -67,7 +74,8 @@ func TestArgCheckRunsOnePodAndReadsItsResult(t *testing.T) {
 	if err := c.Get(ctx, types.NamespacedName{Namespace: "dgdr", Name: "dgdc-args-u1"}, pod); err != nil {
 		t.Fatal(err)
 	}
-	if len(pod.OwnerReferences) != 1 || len(pod.Spec.ImagePullSecrets) != 1 || *pod.Spec.AutomountServiceAccountToken {
+	if len(pod.OwnerReferences) != 1 || len(pod.Spec.ImagePullSecrets) != 1 || *pod.Spec.AutomountServiceAccountToken ||
+		pod.Spec.Containers[0].Image != pinned {
 		t.Fatalf("pod = %+v", pod.Spec)
 	}
 	setState := func(phase corev1.PodPhase, state corev1.ContainerState) *dgdcArgCheck {

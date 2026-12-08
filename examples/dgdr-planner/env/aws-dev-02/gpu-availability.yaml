@@ -1,6 +1,6 @@
 # Host-side free-GPU reporter for Candidate preflight (see gpu-availability.py). install.sh
-# applies this with the image and namespace filled in. Read-only on nodes and pods cluster-wide;
-# writes only ConfigMaps in this namespace.
+# applies this with the image and namespace filled in, and creates the report ConfigMap itself.
+# Read-only on nodes and pods cluster-wide; can only get and update that one ConfigMap.
 apiVersion: v1
 kind: ServiceAccount
 metadata: {name: dgdr-gpu-availability}
@@ -21,7 +21,6 @@ apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
 metadata: {name: dgdr-gpu-availability}
 rules:
-- {apiGroups: [""], resources: [configmaps], verbs: [create]}
 - {apiGroups: [""], resources: [configmaps], resourceNames: [dgdr-gpu-availability], verbs: [get, update]}
 ---
 apiVersion: rbac.authorization.k8s.io/v1

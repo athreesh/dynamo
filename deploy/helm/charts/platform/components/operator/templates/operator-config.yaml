@@ -224,13 +224,13 @@ data:
       availabilityConfigMap: {{ . | quote }}
       {{- end }}
     {{- end }}
-    {{- if or .Values.candidatePreflight.imageRegistries .Values.candidatePreflight.argumentCheck }}
+    {{- if or .Values.candidatePreflight.imageRegistries .Values.candidatePreflight.argumentCheckImages }}
     security:
       {{- with .Values.candidatePreflight.imageRegistries }}
       preflightImageRegistries: {{ toJson . }}
       {{- end }}
-      {{- if .Values.candidatePreflight.argumentCheck }}
-      preflightArgumentCheck: true
+      {{- with .Values.candidatePreflight.argumentCheckImages }}
+      preflightArgumentCheckImages: {{ toJson . }}
       {{- end }}
     {{- end }}
     lpx:

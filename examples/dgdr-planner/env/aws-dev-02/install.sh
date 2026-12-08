@@ -25,6 +25,8 @@ helm upgrade --install dgdr-aws loft/vcluster --version "${VCLUSTER_CHART#vclust
   -f "$HERE/vcluster-values.yaml" --wait --timeout 10m
 # Host-side free-GPU reporter (gpu-availability.yaml), synced into the vcluster for preflight.
 REPORTER_IMAGE=${TAG:+$REG/dynamo-planner:$TAG}; REPORTER_IMAGE=${REPORTER_IMAGE:-$NIGHTLY_PLANNER}
+kubectl --context "$CONTEXT" -n "$NS" get configmap dgdr-gpu-availability >/dev/null 2>&1 \
+  || kubectl --context "$CONTEXT" -n "$NS" create configmap dgdr-gpu-availability
 kubectl --context "$CONTEXT" -n "$NS" create configmap dgdr-gpu-availability-script \
   --from-file="$HERE/gpu-availability.py" --dry-run=client -o yaml | kubectl --context "$CONTEXT" -n "$NS" apply -f -
 sed -e "s|__NS__|$NS|g" -e "s|__IMAGE__|$REPORTER_IMAGE|" "$HERE/gpu-availability.yaml" | kubectl --context "$CONTEXT" -n "$NS" apply -f -

@@ -2,7 +2,8 @@
 
 The operator in the vcluster sees only its own pods, so it cannot tell which GPUs other tenants
 hold. This runs on the host, where it can list every pod, and writes ConfigMap
-dgdr-gpu-availability (key nodes.json: {"updated", "nodes": [{name, labels, allocatable, free}]})
+dgdr-gpu-availability (key nodes.json: {"updated", "nodes": [{name, labels, allocatable, free, unschedulable,
+taints}]})
 every 30 s. vcluster-values.yaml syncs it to dynamo-system/dgdr-gpu-availability.
 """
 
@@ -50,6 +51,11 @@ def report(core):
                     "labels": node.metadata.labels or {},
                     "allocatable": allocatable,
                     "free": max(0, allocatable - used.get(node.metadata.name, 0)),
+                    "unschedulable": bool(node.spec.unschedulable),
+                    "taints": [
+                        {"key": t.key, "value": t.value, "effect": t.effect}
+                        for t in node.spec.taints or []
+                    ],
                 }
             )
     now = datetime.datetime.now(datetime.timezone.utc).replace(microsecond=0)
@@ -66,15 +72,10 @@ def main():
                 metadata=client.V1ObjectMeta(name=NAME),
                 data={"nodes.json": json.dumps(report(core), sort_keys=True)},
             )
-            try:
-                core.replace_namespaced_config_map(NAME, namespace, body)
-            except client.ApiException as error:
-                if error.status != 404:
-                    raise
-                core.create_namespaced_config_map(namespace, body)
-        except (
-            Exception
-        ) as error:  # keep reporting; a stale report is refused downstream
+            # install.sh creates the ConfigMap; this account can only update it.
+            core.replace_namespaced_config_map(NAME, namespace, body)
+        # Keep reporting; downstream refuses a stale report.
+        except Exception as error:
             print(f"report failed: {error}", flush=True)
         time.sleep(30)
 
