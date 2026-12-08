@@ -41,6 +41,7 @@ const (
 	dgdcPreflightReasonImage           = "ImageNotPullable"
 	dgdcPreflightReasonNoRDMA          = "NoRDMAForDisaggregatedKV"
 	dgdcPreflightReasonInsufficientGPU = "NoNodeFitsWorker"
+	dgdcPreflightReasonGPUsBusy        = "GPUsNotFreeNow"
 	dgdcPreflightReasonUnparseable     = "SpecUnreadable"
 	dgdcPreflightInterval              = 2 * time.Minute
 	dgdcImageProbeTTL                  = 10 * time.Minute
@@ -49,6 +50,10 @@ const (
 	// used for GPU fit when no visible node reports nvidia.com/gpu.
 	dgdcNodeGPUsAnnotation = "nvidia.com/dgdr-node-gpus"
 	gpuResourceName        = "nvidia.com/gpu"
+	// dgdcGPUAvailabilityKey holds {"updated": RFC 3339, "nodes": [dgdcGPUNode]}; reports older
+	// than dgdcGPUAvailabilityMaxAge leave current availability unchecked.
+	dgdcGPUAvailabilityKey    = "nodes.json"
+	dgdcGPUAvailabilityMaxAge = 3 * time.Minute
 )
 
 // rdmaResource reports whether a container resource name is an RDMA device plugin resource.
@@ -61,11 +66,29 @@ func rdmaResource(name string) bool {
 type dgdcPreflightFacts struct {
 	// exists reports whether a namespaced object of kind (PersistentVolumeClaim, Secret, ConfigMap) exists.
 	exists func(kind, name string) (bool, error)
-	// maxNodeGPUs is the largest nvidia.com/gpu allocatable on any node, or 0 when no node reports GPUs.
-	maxNodeGPUs int64
+	// gpuNodes are the nodes that report nvidia.com/gpu, with what is allocatable and free now.
+	gpuNodes []dgdcGPUNode
+	// availability is empty when gpuNodes' free counts are current, else why they cannot be used.
+	availability string
 	// probeImage asks the image's registry whether the namespace's pull secrets can pull it;
 	// nil leaves image pullability unchecked.
 	probeImage func(image string) imageprobe.Result
+}
+
+// dgdcGPUNode is one GPU node: its labels (for nodeSelector), allocatable GPUs, and the GPUs
+// not requested by any running or pending pod. It is also the availability ConfigMap's format.
+type dgdcGPUNode struct {
+	Name        string            `json:"name"`
+	Labels      map[string]string `json:"labels,omitempty"`
+	Allocatable int64             `json:"allocatable"`
+	Free        int64             `json:"free"`
+}
+
+// dgdcGPUPods is one component's GPU pods: how many, GPUs each, and where they may run.
+type dgdcGPUPods struct {
+	component    string
+	count, gpus  int64
+	nodeSelector map[string]string
 }
 
 type dgdcPreflightProblem struct {
@@ -89,6 +112,7 @@ func dgdcPreflight(spec map[string]any, annotations map[string]string, facts dgd
 	hasPrefill, hasDecode := false, false
 	var workersWithoutRDMA []string
 	var maxWorkerGPUs int64
+	var gpuPods []dgdcGPUPods
 	maxWorker := ""
 	for _, raw := range components {
 		component, ok := raw.(map[string]any)
@@ -124,6 +148,20 @@ func dgdcPreflight(spec map[string]any, annotations map[string]string, facts dgd
 			}
 			if gpus > maxWorkerGPUs {
 				maxWorkerGPUs, maxWorker = gpus, name
+			}
+			if gpus > 0 {
+				count := int64(1)
+				if replicas, ok := component["replicas"]; ok {
+					count = quantityInt(replicas)
+				}
+				if nodes := quantityInt(nestedMap(component, "multinode")["nodeCount"]); nodes > 1 {
+					count *= nodes
+				}
+				selector := map[string]string{}
+				for key, value := range nestedMap(podSpec, "nodeSelector") {
+					selector[key], _ = value.(string)
+				}
+				gpuPods = append(gpuPods, dgdcGPUPods{name, count, gpus, selector})
 			}
 			if kind == "prefill" || kind == "decode" {
 				rdma := false
@@ -186,7 +224,11 @@ func dgdcPreflight(spec map[string]any, annotations map[string]string, facts dgd
 				"(measured on H100: p50 TTFT 41.5 s vs 0.42 s over EFA); add the fabric to the platform cluster profile",
 			strings.Join(workersWithoutRDMA, ", "))})
 	}
-	nodeGPUs, nodeSource := facts.maxNodeGPUs, "the largest node has %d allocatable"
+	var nodeGPUs int64
+	for _, node := range facts.gpuNodes {
+		nodeGPUs = max(nodeGPUs, node.Allocatable)
+	}
+	nodeSource := "the largest node has %d allocatable"
 	if stated, err := strconv.ParseInt(annotations[dgdcNodeGPUsAnnotation], 10, 64); nodeGPUs == 0 && err == nil && stated > 0 {
 		nodeGPUs, nodeSource = stated, "the cluster profile states %d per node"
 	}
@@ -199,10 +241,15 @@ func dgdcPreflight(spec map[string]any, annotations map[string]string, facts dgd
 			"worker %s needs %d GPUs on one node but "+nodeSource,
 			maxWorker, maxWorkerGPUs, nodeGPUs)})
 	}
-	// Both sources bound one worker's size. Neither knows the GPUs free now or whether all
-	// workers fit together, so current availability stays a required, unchecked check.
-	if maxWorkerGPUs > 0 {
-		unchecked = append(unchecked, "current GPU availability (free GPUs on eligible nodes for all workers together)")
+	switch {
+	case maxWorkerGPUs == 0:
+	case facts.availability != "":
+		unchecked = append(unchecked, "current GPU availability ("+facts.availability+")")
+	default:
+		if unplaced := unplacedGPUPods(gpuPods, facts.gpuNodes); unplaced != "" {
+			problems = append(problems, dgdcPreflightProblem{dgdcPreflightReasonGPUsBusy, unplaced +
+				"; wait for GPUs to free up, or reduce replicas or GPUs per worker"})
+		}
 	}
 	if clamp := annotations[dgdcContextClampAnnotation]; clamp != "" {
 		notes = append(notes, "context clamped: "+clamp)
@@ -224,6 +271,53 @@ func dgdcPreflight(spec map[string]any, annotations map[string]string, facts dgd
 	}
 	condition.Message = strings.Join(append(parts, notes...), "; ")
 	return condition, nil
+}
+
+// unplacedGPUPods places every GPU pod, largest first, on the first eligible node with enough
+// free GPUs, and describes the pods that do not fit ("" when all do). Taints and affinity are
+// not evaluated; nodeSelector is.
+func unplacedGPUPods(pods []dgdcGPUPods, nodes []dgdcGPUNode) string {
+	free := make([]int64, len(nodes))
+	var total int64
+	for i, node := range nodes {
+		free[i] = node.Free
+		total += node.Free
+	}
+	sort.SliceStable(pods, func(i, j int) bool { return pods[i].gpus > pods[j].gpus })
+	var unplaced []string
+	for _, pod := range pods {
+		var left int64
+		for n := int64(0); n < pod.count; n++ {
+			placed := false
+			for i, node := range nodes {
+				if free[i] >= pod.gpus && labelsMatch(node.Labels, pod.nodeSelector) {
+					free[i] -= pod.gpus
+					placed = true
+					break
+				}
+			}
+			if !placed {
+				left++
+			}
+		}
+		if left > 0 {
+			unplaced = append(unplaced, fmt.Sprintf("%d of %d %s pods (%d GPUs each)", left, pod.count, pod.component, pod.gpus))
+		}
+	}
+	if len(unplaced) == 0 {
+		return ""
+	}
+	return fmt.Sprintf("no free GPUs now for %s; %d GPUs are free across %d GPU nodes",
+		strings.Join(unplaced, ", "), total, len(nodes))
+}
+
+func labelsMatch(labels, selector map[string]string) bool {
+	for key, value := range selector {
+		if labels[key] != value {
+			return false
+		}
+	}
+	return true
 }
 
 func collectPodRefs(podSpec map[string]any, refs map[dgdcRef]bool) {
@@ -334,6 +428,10 @@ type DynamoGraphDeploymentCandidatePreflightReconciler struct {
 	// elsewhere stay unchecked, so a Candidate cannot direct the operator's requests.
 	ImageRegistries []string
 
+	// GPUAvailabilityConfigMap ("namespace/name") holds a per-node free-GPU report to use
+	// instead of listing nodes and pods, for operators that cannot see every pod.
+	GPUAvailabilityConfigMap string
+
 	probeMu    sync.Mutex
 	probeCache map[string]dgdcImageProbe
 }
@@ -345,7 +443,7 @@ type dgdcImageProbe struct {
 
 // +kubebuilder:rbac:groups=nvidia.com,resources=dynamographdeploymentcandidates,verbs=get;list;watch
 // +kubebuilder:rbac:groups=nvidia.com,resources=dynamographdeploymentcandidates/status,verbs=get;update;patch
-// +kubebuilder:rbac:groups="",resources=persistentvolumeclaims;secrets;configmaps;nodes,verbs=get;list;watch
+// +kubebuilder:rbac:groups="",resources=persistentvolumeclaims;secrets;configmaps;nodes;pods,verbs=get;list;watch
 
 func (r *DynamoGraphDeploymentCandidatePreflightReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
 	candidate := &nvidiacomv1beta2.DynamoGraphDeploymentCandidate{}
@@ -358,14 +456,15 @@ func (r *DynamoGraphDeploymentCandidatePreflightReconciler) Reconcile(ctx contex
 		condition = metav1.Condition{Type: DGDCConditionDeployable, Status: metav1.ConditionFalse,
 			Reason: dgdcPreflightReasonUnparseable, Message: fmt.Sprintf("Candidate spec is not a JSON object: %v", err)}
 	} else {
-		maxGPUs, err := r.maxNodeGPUs(ctx)
+		gpuNodes, availability, err := r.gpuNodes(ctx)
 		if err != nil {
 			return ctrl.Result{}, err
 		}
 		condition, err = dgdcPreflight(spec, candidate.Annotations, dgdcPreflightFacts{
-			exists:      r.existsIn(ctx, candidate.Namespace),
-			maxNodeGPUs: maxGPUs,
-			probeImage:  r.imageProber(ctx, candidate.Namespace),
+			exists:       r.existsIn(ctx, candidate.Namespace),
+			gpuNodes:     gpuNodes,
+			availability: availability,
+			probeImage:   r.imageProber(ctx, candidate.Namespace),
 		})
 		if err != nil {
 			return ctrl.Result{}, err
@@ -471,18 +570,86 @@ func (r *DynamoGraphDeploymentCandidatePreflightReconciler) approvedRegistry(reg
 	return false
 }
 
-func (r *DynamoGraphDeploymentCandidatePreflightReconciler) maxNodeGPUs(ctx context.Context) (int64, error) {
+// gpuNodes reads GPU nodes and their free GPUs. With GPUAvailabilityConfigMap set it reads
+// the report there (written by something that sees every pod, e.g. outside a vcluster);
+// otherwise it subtracts the GPU requests of every non-terminal pod from each node's allocatable.
+func (r *DynamoGraphDeploymentCandidatePreflightReconciler) gpuNodes(ctx context.Context) ([]dgdcGPUNode, string, error) {
+	if r.GPUAvailabilityConfigMap != "" {
+		return r.reportedGPUNodes(ctx)
+	}
 	nodes := &corev1.NodeList{}
 	if err := r.APIReader.List(ctx, nodes); err != nil {
-		return 0, err
+		return nil, "", err
 	}
-	var best int64
-	for _, node := range nodes.Items {
-		if quantity, ok := node.Status.Allocatable[gpuResourceName]; ok && quantity.Value() > best {
-			best = quantity.Value()
+	used := map[string]int64{}
+	if len(nodes.Items) > 0 {
+		pods := &corev1.PodList{}
+		if err := r.APIReader.List(ctx, pods); err != nil {
+			return nil, "", err
+		}
+		for _, pod := range pods.Items {
+			if pod.Spec.NodeName != "" && pod.Status.Phase != corev1.PodSucceeded && pod.Status.Phase != corev1.PodFailed {
+				used[pod.Spec.NodeName] += podGPURequest(&pod)
+			}
 		}
 	}
-	return best, nil
+	var result []dgdcGPUNode
+	for _, node := range nodes.Items {
+		quantity, ok := node.Status.Allocatable[gpuResourceName]
+		if !ok || quantity.Value() == 0 {
+			continue
+		}
+		result = append(result, dgdcGPUNode{Name: node.Name, Labels: node.Labels,
+			Allocatable: quantity.Value(), Free: max(0, quantity.Value()-used[node.Name])})
+	}
+	if len(result) == 0 {
+		return nil, "no visible node reports nvidia.com/gpu", nil
+	}
+	return result, "", nil
+}
+
+func (r *DynamoGraphDeploymentCandidatePreflightReconciler) reportedGPUNodes(ctx context.Context) ([]dgdcGPUNode, string, error) {
+	namespace, name, _ := strings.Cut(r.GPUAvailabilityConfigMap, "/")
+	configMap := &corev1.ConfigMap{}
+	err := r.APIReader.Get(ctx, types.NamespacedName{Namespace: namespace, Name: name}, configMap)
+	if apierrors.IsNotFound(err) {
+		return nil, "ConfigMap " + r.GPUAvailabilityConfigMap + " not found", nil
+	}
+	if err != nil {
+		return nil, "", err
+	}
+	var report struct {
+		Updated time.Time     `json:"updated"`
+		Nodes   []dgdcGPUNode `json:"nodes"`
+	}
+	if err := json.Unmarshal([]byte(configMap.Data[dgdcGPUAvailabilityKey]), &report); err != nil {
+		return nil, "ConfigMap " + r.GPUAvailabilityConfigMap + " is not a GPU availability report: " + err.Error(), nil
+	}
+	if age := time.Since(report.Updated); age > dgdcGPUAvailabilityMaxAge {
+		return report.Nodes, fmt.Sprintf("the report in ConfigMap %s is %s old", r.GPUAvailabilityConfigMap, age.Round(time.Second)), nil
+	}
+	return report.Nodes, "", nil
+}
+
+// podGPURequest is what the scheduler reserves: the larger of the summed containers and the
+// largest init container.
+func podGPURequest(pod *corev1.Pod) int64 {
+	var sum, initMax int64
+	for _, container := range pod.Spec.Containers {
+		sum += containerGPUs(container)
+	}
+	for _, container := range pod.Spec.InitContainers {
+		initMax = max(initMax, containerGPUs(container))
+	}
+	return max(sum, initMax)
+}
+
+func containerGPUs(container corev1.Container) int64 {
+	if quantity, ok := container.Resources.Requests[gpuResourceName]; ok {
+		return quantity.Value()
+	}
+	quantity := container.Resources.Limits[gpuResourceName]
+	return quantity.Value()
 }
 
 func (r *DynamoGraphDeploymentCandidatePreflightReconciler) SetupWithManager(mgr ctrl.Manager) error {

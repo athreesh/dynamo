@@ -430,3 +430,13 @@ func TestValidateOperatorConfiguration_PreflightImageRegistries(t *testing.T) {
 		t.Fatalf("error text %q must name the syntax but not the value", text)
 	}
 }
+
+func TestValidateOperatorConfiguration_GPUAvailabilityConfigMap(t *testing.T) {
+	for value, ok := range map[string]bool{"": true, "dynamo-system/gpu-availability": true, "gpu-availability": false, "Bad_NS/x": false} {
+		cfg := validConfig()
+		cfg.GPU.AvailabilityConfigMap = value
+		if errs := ValidateOperatorConfiguration(cfg); (len(errs) == 0) != ok {
+			t.Errorf("%q: errors %v, want ok=%v", value, errs, ok)
+		}
+	}
+}

@@ -47,7 +47,20 @@ func ValidateOperatorConfiguration(config *configv1alpha1.OperatorConfiguration)
 		validateIngress(&config.Ingress, field.NewPath("ingress")),
 		validateServiceMesh(&config.ServiceMesh, field.NewPath("serviceMesh")),
 		validateSecurity(&config.Security, field.NewPath("security")),
+		validateGPU(&config.GPU, field.NewPath("gpu")),
 	)
+}
+
+// validateGPU requires the availability ConfigMap, when set, to be "namespace/name".
+func validateGPU(gpu *configv1alpha1.GPUConfiguration, fldPath *field.Path) field.ErrorList {
+	if gpu.AvailabilityConfigMap == "" {
+		return nil
+	}
+	namespace, name, ok := strings.Cut(gpu.AvailabilityConfigMap, "/")
+	if !ok || len(kubevalidation.IsDNS1123Label(namespace)) > 0 || len(kubevalidation.IsDNS1123Subdomain(name)) > 0 {
+		return field.ErrorList{field.Invalid(fldPath.Child("availabilityConfigMap"), gpu.AvailabilityConfigMap, "must be namespace/name")}
+	}
+	return nil
 }
 
 // validateSecurity requires every preflight registry to be an explicit host, so a blank or

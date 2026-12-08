@@ -53,6 +53,9 @@ upgradePreflight:
 # on other registries stay "not checked"; empty contacts none.
 candidatePreflight:
   imageRegistries: []
+  # -- "namespace/name" of a ConfigMap reporting free GPUs per node (nodes.json), for operators
+  # that cannot list every pod, such as inside a vcluster. Empty: preflight lists nodes and pods.
+  gpuAvailabilityConfigMap: ""
 lpx:
   # -- EXPERIMENTAL: Enable the Dynamo operator's LPX integration. Startup requires the
   # externally installed scheduling.lpu.nvidia.com/v1alpha1 LpuPipelineRequest API.

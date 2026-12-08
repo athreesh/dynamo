@@ -543,6 +543,11 @@ type GPUConfiguration struct {
 	// +kubebuilder:default=true
 	// +optional
 	DiscoveryEnabled *bool `json:"discoveryEnabled,omitempty"`
+	// AvailabilityConfigMap ("namespace/name") is a ConfigMap whose nodes.json reports free GPUs
+	// per node, for Candidate preflight when the operator cannot list every pod (e.g. in a
+	// vcluster). Empty: preflight lists nodes and pods itself.
+	// +optional
+	AvailabilityConfigMap string `json:"availabilityConfigMap,omitempty"`
 }
 
 // LoggingConfiguration holds logging settings.

@@ -185,10 +185,11 @@ func SetupDynamoGraphDeploymentRunV1beta2(mgr ctrl.Manager, opts DynamoGraphDepl
 		return fmt.Errorf("unable to create DynamoGraphDeploymentRun v1beta2 trace claim controller: %w", err)
 	}
 	if err := (&DynamoGraphDeploymentCandidatePreflightReconciler{
-		Client:          mgr.GetClient(),
-		APIReader:       mgr.GetAPIReader(),
-		HTTPClient:      &http.Client{Timeout: 10 * time.Second},
-		ImageRegistries: opts.Config.Security.PreflightImageRegistries,
+		Client:                   mgr.GetClient(),
+		APIReader:                mgr.GetAPIReader(),
+		HTTPClient:               &http.Client{Timeout: 10 * time.Second},
+		ImageRegistries:          opts.Config.Security.PreflightImageRegistries,
+		GPUAvailabilityConfigMap: opts.Config.GPU.AvailabilityConfigMap,
 	}).SetupWithManager(mgr); err != nil {
 		return fmt.Errorf("unable to create DynamoGraphDeploymentCandidate preflight controller: %w", err)
 	}

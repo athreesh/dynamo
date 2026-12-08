@@ -215,9 +215,14 @@ data:
     discovery:
       backend: {{ .Values.discoveryBackend | quote }}
     {{- end }}
-    {{- if .Values.namespaceRestriction.enabled }}
+    {{- if or .Values.namespaceRestriction.enabled .Values.candidatePreflight.gpuAvailabilityConfigMap }}
     gpu:
+      {{- if .Values.namespaceRestriction.enabled }}
       discoveryEnabled: {{ .Values.gpuDiscovery.enabled }}
+      {{- end }}
+      {{- with .Values.candidatePreflight.gpuAvailabilityConfigMap }}
+      availabilityConfigMap: {{ . | quote }}
+      {{- end }}
     {{- end }}
     {{- with .Values.candidatePreflight.imageRegistries }}
     security:
