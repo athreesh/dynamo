@@ -164,6 +164,7 @@ func TestParseRecipeRejects(t *testing.T) {
 		"unterminated":  {worker(`python3 -m dynamo.vllm --model "x`), "unterminated"},
 		"no workers":    {map[string]any{"spec": map[string]any{"services": map[string]any{}}}, "no prefill"},
 		"no spec shape": {map[string]any{"spec": map[string]any{}}, "neither services"},
+		"decode only":   {map[string]any{"spec": map[string]any{"services": map[string]any{"D": map[string]any{"subComponentType": "decode", "extraPodSpec": map[string]any{"mainContainer": map[string]any{"command": []any{"python3", "-m", "dynamo.vllm"}, "args": []any{"--disaggregation-mode", "decode"}}}}}}}, "either one aggregated"},
 		"prefill only":  {map[string]any{"spec": map[string]any{"services": map[string]any{"P": map[string]any{"subComponentType": "prefill", "extraPodSpec": map[string]any{"mainContainer": map[string]any{"command": []any{"python3", "-m", "dynamo.vllm"}}}}}}}, "either one aggregated"},
 		"hf not json":   {worker(`python3 -m dynamo.vllm --hf-overrides '{bad'`), "not a JSON object"},
 		"rope differs":  {disagg(`{"rope_scaling":{"rope_type":"yarn","factor":4}}`, `{"rope_scaling":{"rope_type":"yarn","factor":2}}`), "disagree on the RoPE"},

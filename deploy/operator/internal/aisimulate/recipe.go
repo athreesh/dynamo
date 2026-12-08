@@ -167,12 +167,24 @@ func recipeWorkers(spec map[string]any) ([]recipeWorker, error) {
 			return nil, err
 		}
 	}
-	// A lone decode worker serves whole requests: the DGDs DGDR generates for aggregated
-	// Candidates type their worker decode, and a running one is a re-fit baseline.
-	if len(out) == 1 && out[0].role == "decode" {
+	// A lone decode worker that does not run vLLM's decode-only mode serves whole requests:
+	// the DGDs DGDR generates for aggregated Candidates type their worker decode, and a
+	// running one is a re-fit baseline.
+	if len(out) == 1 && out[0].role == "decode" && !decodeOnly(out[0].container) {
 		out[0].role = "aggregated"
 	}
 	return out, nil
+}
+
+// decodeOnly reports whether a worker's vLLM command sets --disaggregation-mode decode.
+// A command that cannot be read counts as decode-only; settings() reports its error.
+func decodeOnly(container map[string]any) bool {
+	args, err := commandLine(container)
+	if err != nil {
+		return true
+	}
+	flags, err := vllmFlags(args)
+	return err != nil || flags["--disaggregation-mode"] == "decode"
 }
 
 type workerSettings struct {
