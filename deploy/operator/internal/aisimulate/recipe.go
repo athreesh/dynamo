@@ -11,6 +11,7 @@ import (
 	"reflect"
 	"sort"
 	"strconv"
+	"strings"
 )
 
 // Recipe is what a recipe DGD fixes about a vLLM deployment, read from its workers.
@@ -203,6 +204,16 @@ func decodeOnly(container map[string]any) bool {
 				value, ok := entry["value"].(string)
 				return !ok || value == "decode"
 			}
+		}
+	}
+	// A ConfigMap in envFrom may set the mode unseen. Secret refs hold credentials (every
+	// DGDR worker has the optional hf-token-secret) and are not read as engine settings.
+	sources, _ := container["envFrom"].([]any)
+	for _, s := range sources {
+		source, _ := s.(map[string]any)
+		prefix, _ := source["prefix"].(string)
+		if source["configMapRef"] != nil && strings.HasPrefix("DYN_VLLM_DISAGGREGATION_MODE", prefix) {
+			return true
 		}
 	}
 	return false

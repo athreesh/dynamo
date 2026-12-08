@@ -145,9 +145,15 @@ func TestParseRecipeDecodeOnlyIsNotAggregated(t *testing.T) {
 		}}}
 	}
 	for name, dgd := range map[string]map[string]any{
-		"flag":     decode([]any{"--disaggregation-mode", "decode"}, nil),
-		"flag =":   decode([]any{"--disaggregation-mode=decode"}, nil),
-		"env":      decode(nil, []any{map[string]any{"name": "DYN_VLLM_DISAGGREGATION_MODE", "value": "decode"}}),
+		"flag":   decode([]any{"--disaggregation-mode", "decode"}, nil),
+		"flag =": decode([]any{"--disaggregation-mode=decode"}, nil),
+		"env":    decode(nil, []any{map[string]any{"name": "DYN_VLLM_DISAGGREGATION_MODE", "value": "decode"}}),
+		"configmap": func() map[string]any {
+			dgd := decode(nil, nil)
+			main := dig(t, dgd, "spec").(map[string]any)["components"].([]any)[1].(map[string]any)["podTemplate"].(map[string]any)["spec"].(map[string]any)["containers"].([]any)[0].(map[string]any)
+			main["envFrom"] = []any{map[string]any{"configMapRef": map[string]any{"name": "vllm"}}}
+			return dgd
+		}(),
 		"env from": decode(nil, []any{map[string]any{"name": "DYN_VLLM_DISAGGREGATION_MODE", "valueFrom": map[string]any{}}}),
 		"services": {"spec": map[string]any{"services": map[string]any{"D": map[string]any{"subComponentType": "decode",
 			"extraPodSpec": map[string]any{"mainContainer": map[string]any{"command": []any{"python3", "-m", "dynamo.vllm"},
@@ -165,6 +171,15 @@ func TestParseRecipeDecodeOnlyIsNotAggregated(t *testing.T) {
 	envDecode := []any{map[string]any{"name": "DYN_VLLM_DISAGGREGATION_MODE", "value": "decode"}}
 	if _, err := ParseRecipe(decode([]any{"--disaggregation-mode", "agg"}, envDecode)); err != nil {
 		t.Fatalf("the agg flag must win over the decode env: %v", err)
+	}
+	secret := decode(nil, nil)
+	secretMain := dig(t, secret, "spec").(map[string]any)["components"].([]any)[1].(map[string]any)["podTemplate"].(map[string]any)["spec"].(map[string]any)["containers"].([]any)[0].(map[string]any)
+	secretMain["envFrom"] = []any{
+		map[string]any{"secretRef": map[string]any{"name": "hf-token-secret", "optional": true}},
+		map[string]any{"configMapRef": map[string]any{"name": "other"}, "prefix": "APP_"},
+	}
+	if _, err := ParseRecipe(secret); err != nil {
+		t.Fatalf("a generated worker with the HF token secret and an unrelated prefix: %v", err)
 	}
 	services := map[string]any{"spec": map[string]any{"services": map[string]any{"D": map[string]any{"subComponentType": "decode",
 		"extraPodSpec": map[string]any{"mainContainer": map[string]any{"command": []any{"python3", "-m", "dynamo.vllm"}, "args": []any{"--model", "m"}}}}}}}
