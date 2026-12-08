@@ -15,6 +15,8 @@ dynamo-operator:
     imageRegistries: [nvcr.io, ghcr.io]
     # Free GPUs from the host reporter: the operator here cannot see other tenants' pods.
     gpuAvailabilityConfigMap: dynamo-system/dgdr-gpu-availability
+    # Parse each Candidate's vLLM worker arguments in a CPU pod before it is deployed.
+    argumentCheck: true
 global:
   etcd: {install: false}
   nats: {install: false}

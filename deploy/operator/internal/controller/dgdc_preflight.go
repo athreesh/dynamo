@@ -73,6 +73,8 @@ type dgdcPreflightFacts struct {
 	// probeImage asks the image's registry whether the namespace's pull secrets can pull it;
 	// nil leaves image pullability unchecked.
 	probeImage func(image string) imageprobe.Result
+	// argCheck is the engine-argument check pod's outcome; nil when the check is disabled.
+	argCheck *dgdcArgCheck
 }
 
 // dgdcGPUNode is one GPU node: its labels (for nodeSelector), allocatable GPUs, and the GPUs
@@ -216,7 +218,19 @@ func dgdcPreflight(spec map[string]any, annotations map[string]string, facts dgd
 			unchecked = append(unchecked, "image pullability ("+strings.Join(undecided, "; ")+")")
 		}
 	}
-	unchecked = append(unchecked, "engine argument parsing")
+	switch {
+	case facts.argCheck == nil:
+		unchecked = append(unchecked, "engine argument parsing")
+	default:
+		if len(facts.argCheck.invalid) > 0 {
+			problems = append(problems, dgdcPreflightProblem{dgdcPreflightReasonEngineArgs, fmt.Sprintf(
+				"the worker image rejects the engine arguments: %s; fix them with a Request override",
+				strings.Join(facts.argCheck.invalid, "; "))})
+		}
+		if len(facts.argCheck.undecided) > 0 {
+			unchecked = append(unchecked, "engine argument parsing ("+strings.Join(facts.argCheck.undecided, "; ")+")")
+		}
+	}
 	if hasPrefill && hasDecode && len(workersWithoutRDMA) > 0 {
 		sort.Strings(workersWithoutRDMA)
 		problems = append(problems, dgdcPreflightProblem{dgdcPreflightReasonNoRDMA, fmt.Sprintf(
@@ -431,6 +445,8 @@ type DynamoGraphDeploymentCandidatePreflightReconciler struct {
 	// GPUAvailabilityConfigMap ("namespace/name") holds a per-node free-GPU report to use
 	// instead of listing nodes and pods, for operators that cannot see every pod.
 	GPUAvailabilityConfigMap string
+	// ArgumentCheck runs one CPU pod per Candidate that parses its vLLM worker arguments.
+	ArgumentCheck bool
 
 	probeMu    sync.Mutex
 	probeCache map[string]dgdcImageProbe
@@ -444,6 +460,7 @@ type dgdcImageProbe struct {
 // +kubebuilder:rbac:groups=nvidia.com,resources=dynamographdeploymentcandidates,verbs=get;list;watch
 // +kubebuilder:rbac:groups=nvidia.com,resources=dynamographdeploymentcandidates/status,verbs=get;update;patch
 // +kubebuilder:rbac:groups="",resources=persistentvolumeclaims;secrets;configmaps;nodes;pods,verbs=get;list;watch
+// +kubebuilder:rbac:groups="",resources=pods,verbs=create
 
 func (r *DynamoGraphDeploymentCandidatePreflightReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
 	candidate := &nvidiacomv1beta2.DynamoGraphDeploymentCandidate{}
@@ -460,11 +477,16 @@ func (r *DynamoGraphDeploymentCandidatePreflightReconciler) Reconcile(ctx contex
 		if err != nil {
 			return ctrl.Result{}, err
 		}
+		argCheck, err := r.argCheck(ctx, candidate, spec)
+		if err != nil {
+			return ctrl.Result{}, err
+		}
 		condition, err = dgdcPreflight(spec, candidate.Annotations, dgdcPreflightFacts{
 			exists:       r.existsIn(ctx, candidate.Namespace),
 			gpuNodes:     gpuNodes,
 			availability: availability,
 			probeImage:   r.imageProber(ctx, candidate.Namespace),
+			argCheck:     argCheck,
 		})
 		if err != nil {
 			return ctrl.Result{}, err
@@ -655,6 +677,7 @@ func containerGPUs(container corev1.Container) int64 {
 func (r *DynamoGraphDeploymentCandidatePreflightReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	return ctrl.NewControllerManagedBy(mgr).
 		For(&nvidiacomv1beta2.DynamoGraphDeploymentCandidate{}).
+		Owns(&corev1.Pod{}).
 		Named("dgdc-preflight").
 		Complete(r)
 }

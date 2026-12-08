@@ -190,6 +190,7 @@ func SetupDynamoGraphDeploymentRunV1beta2(mgr ctrl.Manager, opts DynamoGraphDepl
 		HTTPClient:               &http.Client{Timeout: 10 * time.Second},
 		ImageRegistries:          opts.Config.Security.PreflightImageRegistries,
 		GPUAvailabilityConfigMap: opts.Config.GPU.AvailabilityConfigMap,
+		ArgumentCheck:            opts.Config.Security.PreflightArgumentCheck,
 	}).SetupWithManager(mgr); err != nil {
 		return fmt.Errorf("unable to create DynamoGraphDeploymentCandidate preflight controller: %w", err)
 	}

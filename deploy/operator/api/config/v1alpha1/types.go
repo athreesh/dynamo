@@ -573,4 +573,8 @@ type SecurityConfiguration struct {
 	// on other registries are left unchecked; empty means no registry is contacted.
 	// +optional
 	PreflightImageRegistries []string `json:"preflightImageRegistries,omitempty"`
+	// PreflightArgumentCheck lets Candidate preflight run one CPU pod per Candidate, in the
+	// worker image (only from PreflightImageRegistries), that parses the engine arguments.
+	// +optional
+	PreflightArgumentCheck bool `json:"preflightArgumentCheck,omitempty"`
 }

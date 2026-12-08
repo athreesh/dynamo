@@ -224,9 +224,14 @@ data:
       availabilityConfigMap: {{ . | quote }}
       {{- end }}
     {{- end }}
-    {{- with .Values.candidatePreflight.imageRegistries }}
+    {{- if or .Values.candidatePreflight.imageRegistries .Values.candidatePreflight.argumentCheck }}
     security:
+      {{- with .Values.candidatePreflight.imageRegistries }}
       preflightImageRegistries: {{ toJson . }}
+      {{- end }}
+      {{- if .Values.candidatePreflight.argumentCheck }}
+      preflightArgumentCheck: true
+      {{- end }}
     {{- end }}
     lpx:
       enabled: {{ .Values.lpx.enabled }}

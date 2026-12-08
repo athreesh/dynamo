@@ -56,6 +56,9 @@ candidatePreflight:
   # -- "namespace/name" of a ConfigMap reporting free GPUs per node (nodes.json), for operators
   # that cannot list every pod, such as inside a vcluster. Empty: preflight lists nodes and pods.
   gpuAvailabilityConfigMap: ""
+  # -- Run one CPU pod per Candidate, in its vLLM worker image (approved registries only), that
+  # parses the engine arguments so unknown flags and bad types fail preflight.
+  argumentCheck: false
 lpx:
   # -- EXPERIMENTAL: Enable the Dynamo operator's LPX integration. Startup requires the
   # externally installed scheduling.lpu.nvidia.com/v1alpha1 LpuPipelineRequest API.
