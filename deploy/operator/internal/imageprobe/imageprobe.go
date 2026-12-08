@@ -116,8 +116,27 @@ func CredentialsFor(registry string, configs [][]byte) ([]Credential, error) {
 	return out, nil
 }
 
-// Probe resolves one reference. scheme is "https" except in tests.
+// tokenHosts are registries whose bearer token service is on another host.
+var tokenHosts = map[string]string{"registry-1.docker.io": "auth.docker.io"}
+
+// trustedRealm reports whether credentials may go to a challenge's token service: the same
+// scheme as the registry request ("https" outside tests) and the registry's own host or its
+// known token host. The realm comes from the registry's response, so anything else could
+// send a pull secret to a third party.
+func trustedRealm(realm, scheme string, ref Reference) bool {
+	parsed, err := url.Parse(realm)
+	if err != nil || parsed.Scheme != scheme || parsed.User != nil {
+		return false
+	}
+	return parsed.Host == ref.Registry || parsed.Host == tokenHosts[ref.Registry]
+}
+
+// Probe resolves one reference. scheme is "https" except in tests. Redirects are never
+// followed, so no request (credentialed or not) leaves the registry or its token service.
 func Probe(ctx context.Context, httpClient *http.Client, scheme string, ref Reference, cred *Credential) Result {
+	noRedirect := *httpClient
+	noRedirect.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	httpClient = &noRedirect
 	manifestURL := fmt.Sprintf("%s://%s/v2/%s/manifests/%s", scheme, ref.Registry, ref.Repository, ref.Reference)
 	response, err := head(ctx, httpClient, manifestURL, "", cred)
 	if err != nil {
@@ -128,7 +147,7 @@ func Probe(ctx context.Context, httpClient *http.Client, scheme string, ref Refe
 		if !strings.HasPrefix(strings.ToLower(challenge), "bearer ") {
 			return verdict(response.StatusCode, cred)
 		}
-		token, err := fetchToken(ctx, httpClient, challenge, ref, cred)
+		token, err := fetchToken(ctx, httpClient, scheme, challenge, ref, cred)
 		if err != nil {
 			return Result{Detail: err.Error()}
 		}
@@ -200,7 +219,7 @@ func head(ctx context.Context, httpClient *http.Client, target, token string, cr
 
 // fetchToken answers a "Bearer realm=...,service=...,scope=..." challenge. An empty token with
 // no error means the token service refused the credential.
-func fetchToken(ctx context.Context, httpClient *http.Client, challenge string, ref Reference, cred *Credential) (string, error) {
+func fetchToken(ctx context.Context, httpClient *http.Client, scheme, challenge string, ref Reference, cred *Credential) (string, error) {
 	params := map[string]string{}
 	for _, part := range strings.Split(challenge[len("bearer "):], ",") {
 		key, value, ok := strings.Cut(strings.TrimSpace(part), "=")
@@ -211,6 +230,9 @@ func fetchToken(ctx context.Context, httpClient *http.Client, challenge string, 
 	realm := params["realm"]
 	if realm == "" {
 		return "", fmt.Errorf("registry token challenge has no realm")
+	}
+	if !trustedRealm(realm, scheme, ref) {
+		return "", fmt.Errorf("registry token service %q is not trusted for %s; not contacted", realm, ref.Registry)
 	}
 	query := url.Values{}
 	if service := params["service"]; service != "" {

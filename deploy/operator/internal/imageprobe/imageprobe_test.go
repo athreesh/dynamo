@@ -131,3 +131,55 @@ func TestProbe(t *testing.T) {
 		t.Errorf("an unreachable registry must be indefinite: %+v", got)
 	}
 }
+
+func TestTrustedRealm(t *testing.T) {
+	hub := Reference{Registry: "registry-1.docker.io", Repository: "library/x", Reference: "1"}
+	ghcr := Reference{Registry: "ghcr.io", Repository: "a/b", Reference: "1"}
+	for _, c := range []struct {
+		realm string
+		ref   Reference
+		want  bool
+	}{
+		{"https://ghcr.io/token", ghcr, true},
+		{"https://auth.docker.io/token", hub, true},
+		{"http://ghcr.io/token", ghcr, false},
+		{"https://evil.example/token", ghcr, false},
+		{"https://auth.docker.io/token", ghcr, false},
+		{"https://u:p@ghcr.io/token", ghcr, false},
+	} {
+		if got := trustedRealm(c.realm, "https", c.ref); got != c.want {
+			t.Errorf("trustedRealm(%q, %s) = %v", c.realm, c.ref.Registry, got)
+		}
+	}
+}
+
+// A registry that names a foreign token service, or redirects, must not cause any request
+// to reach the other host.
+func TestProbeSendsNothingToUntrustedHosts(t *testing.T) {
+	var foreignHits int
+	foreign := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		foreignHits++
+		_, _ = w.Write([]byte(`{"token":"t0k"}`))
+	}))
+	defer foreign.Close()
+	hostile := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/redirect") {
+			http.Redirect(w, r, foreign.URL+"/v2/x/manifests/v1", http.StatusTemporaryRedirect)
+			return
+		}
+		w.Header().Set("WWW-Authenticate", `Bearer realm="`+foreign.URL+`/token",service="x"`)
+		w.WriteHeader(http.StatusUnauthorized)
+	}))
+	defer hostile.Close()
+	host := strings.TrimPrefix(hostile.URL, "http://")
+	cred := &Credential{"u", "p"}
+	for _, tag := range []string{"v1", "redirect"} {
+		got := Probe(context.Background(), hostile.Client(), "http", Reference{Registry: host, Repository: "x", Reference: tag}, cred)
+		if got.Found || got.Definite {
+			t.Errorf("%s: %+v; want indefinite", tag, got)
+		}
+	}
+	if foreignHits != 0 {
+		t.Fatalf("the foreign host received %d requests", foreignHits)
+	}
+}
