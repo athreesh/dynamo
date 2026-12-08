@@ -134,7 +134,9 @@ class PlannerScalingState(LoadScalingMixin, ThroughputScalingMixin):
         self._peer_startup_up: Optional[ScalingDecision] = None
         # Scale-up lead time: pools with a pending startup since a tick, and
         # the longest startup observed (see _scale_up_lead_s).
-        self._startup_since: dict[str, tuple[float, int]] = {}
+        # Per pool: (start, Ready before, Ready count once every pending
+        # replica the startup has seen is Ready).
+        self._startup_since: dict[str, tuple[float, int, int]] = {}
         self._observed_scale_up_s: float = 0.0
         self._pending_num_p = 0
         self._pending_num_d = 0
@@ -609,10 +611,11 @@ class PlannerScalingState(LoadScalingMixin, ThroughputScalingMixin):
         self._pending_num_d = counts.pending_num_decode
 
     def _observe_scale_up_time(self, counts: WorkerCounts) -> None:
-        """Time each verified startup from its first pending tick until the
-        pool has no pending replicas and more Ready ones (a cancelled startup
-        is not timed). A tick that cannot verify the startup, while the
-        deployment is still scaling, keeps the timer running (S038)."""
+        """Time each verified startup from its first pending tick until every
+        replica it saw pending is Ready, or the deployment settles with more
+        Ready replicas than before (a cancelled startup is not timed). A tick
+        that cannot verify pending replicas while the deployment is still
+        scaling neither ends nor splits the sample (S038, S040, S042)."""
         now = self._clock_now_s
         if now is None:
             return
@@ -630,24 +633,31 @@ class PlannerScalingState(LoadScalingMixin, ThroughputScalingMixin):
                 counts.decode_scaling_in_progress,
             ),
         ):
+            ready = ready or 0
             start = self._startup_since.get(pool)
-            if pending and start is None:
-                self._startup_since[pool] = (now, ready or 0)
-            elif not pending and start is not None:
-                since, ready_before = start
-                if (ready or 0) <= ready_before:
-                    if not scaling:  # settled without new replicas: cancelled
-                        del self._startup_since[pool]
-                    continue
-                # This pool has more Ready replicas; a peer still scaling
-                # does not extend its sample (S040).
-                del self._startup_since[pool]
-                took = now - since
-                self._observed_scale_up_s = max(self._observed_scale_up_s, took)
-                logger.info(
-                    f"Scale-up of {pool} took {took:.0f} s from pending to Ready; "
-                    f"scale-up lead time is now {self._scale_up_lead_s():.0f} s"
-                )
+            if pending:
+                if start is None:
+                    self._startup_since[pool] = (now, ready, ready + pending)
+                else:
+                    since, ready_before, target = start
+                    target = max(target, ready + pending)
+                    self._startup_since[pool] = (since, ready_before, target)
+                continue
+            if start is None:
+                continue
+            since, ready_before, target = start
+            done = ready >= target or (not scaling and ready > ready_before)
+            if not done:
+                if not scaling:  # settled without new replicas: cancelled
+                    del self._startup_since[pool]
+                continue
+            del self._startup_since[pool]
+            took = now - since
+            self._observed_scale_up_s = max(self._observed_scale_up_s, took)
+            logger.info(
+                f"Scale-up of {pool} took {took:.0f} s from pending to Ready; "
+                f"scale-up lead time is now {self._scale_up_lead_s():.0f} s"
+            )
 
     def _scale_up_lead_s(self) -> float:
         return max(self._config.scale_up_lead_seconds, self._observed_scale_up_s)

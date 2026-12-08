@@ -154,3 +154,24 @@ def test_a_pool_is_timed_without_its_peers_startup():
             )
         )
     assert state._scale_up_lead_s() == 100.0
+
+
+def test_unverified_tick_after_one_of_two_replicas_does_not_split_the_sample():
+    # S042: two replicas start at 100; one is Ready at 200 during a tick
+    # that cannot see pending; the other is Ready at 700.
+    state = _state()
+    for now, ready, pending, scaling in (
+        (100.0, 1, 2, True),
+        (200.0, 2, 0, True),
+        (215.0, 2, 1, True),
+        (700.0, 3, 0, False),
+    ):
+        state.observe_clock(now)
+        state.observe_worker_counts(
+            WorkerCounts(
+                ready_num_decode=ready,
+                decode_scaling_in_progress=scaling,
+                pending_num_decode=pending,
+            )
+        )
+    assert state._scale_up_lead_s() == 600.0
