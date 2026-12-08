@@ -44,36 +44,64 @@ the Candidate `Deployable` condition (fork branch `poc/dgdr-recipe-fit`). Exampl
   change (`--recreate`) is an outage; ask again for that.
 
 Everything else (drafting and dry-running Requests, running searches, reading Candidates, reading
-logs) you do yourself.
+logs) you do yourself. A search Run simulates on CPU; it holds no GPUs.
 
 ## Inputs to collect first
 
 | Fact | Source |
 |---|---|
-| Model (public HF id) and its `rope_theta` if the recipe uses YaRN | user; the model's `config.json` |
-| Recipe file (a DGD) for the model and SKU | `recipes/<model>/<backend>/...` |
-| GPU SKU, GPUs per node | `kubectl get nodes -L nvidia.com/gpu.product` |
+| Kubeconfig, context and namespace the user approves | user (aws-dev-02: `/tmp/vc-aws.kubeconfig`, its current context, `dgdr`) |
+| Model (public HF id) and its `rope_theta` if the recipe uses YaRN | user; `rope_theta` (or `rope_scaling`) in the model's `config.json` on Hugging Face (Qwen3-32B: 1000000) |
+| Recipe file (a DGD) for the model and SKU | `recipes/<model>/<backend>/...`, e.g. `recipes/qwen3-32b/vllm/cloud-providers/deploy-aws-p5.48xlarge.yaml` |
+| GPU SKU, GPUs per node, GPUs free now | `k get nodes -L nvidia.com/gpu.product`; free per node: ConfigMap `dynamo-system/dgdr-gpu-availability`, key `nodes.json` (if the platform has one) |
 | SLA: TTFT and ITL targets (ms); GPU budget; GPU-hour budget | user |
 | Trace (Dynamo `request_end` JSONL, gzip ok) or ISL/OSL/rate | user; see AGENTS.md step 1 for the format |
-| Kube context and namespace; ResourceQuota and LimitRange | user; `kubectl get quota,limitrange` |
+| ResourceQuota and LimitRange | `k get quota,limitrange` |
+
+### 0. Bind the target once
+
+Every command below goes to one approved cluster and namespace. Set them once in the shell, check
+them, and use only `k` (never bare `kubectl`) and `-n "$NS"` for the helpers:
+
+```bash
+export KUBECONFIG=<approved kubeconfig>   # the helpers' own kubectl calls read this too
+NS=<approved namespace>
+[ "$(kubectl config current-context)" = "<approved context>" ] || echo "wrong context: stop"
+k() { kubectl -n "$NS" "$@"; }
+k auth can-i create dynamographdeploymentrequests.nvidia.com
+```
+
+`k create -f` refuses a file whose `metadata.namespace` differs from `$NS`, so a Request or DGD
+generated from a file for another namespace fails before it reaches the server.
 
 ## Workflow
 
 ### 1. Trace on a PVC
 
-Put the trace on PVC `my-traces` in the Request's namespace. aws-dev-02: `env/aws-dev-02/upload-trace.sh FILE`.
+Put the trace on PVC `my-traces` in `$NS`; the search file's `workload.trace.source.persistentVolumeClaim.subPath`
+names the file (the examples use `my-workload.jsonl.gz`). aws-dev-02:
+`VCKUBE="$KUBECONFIG" NS="$NS" examples/dgdr-planner/env/aws-dev-02/upload-trace.sh FILE my-workload.jsonl.gz`.
 
 ### 2. Request: recipe as baseline, search, Planner
 
 Start from a search Request (`search.yaml`, or `env/<cluster>/search-*.yaml`): model, `hardware`
-(SKU, budget), `workload.trace` on `my-traces`, `sla`. Write a Planner config JSON (PlannerConfig
-fields, e.g. `env/aws-dev-02/planner.json`: SLA target, load scaling, `max_gpu_budget` no larger
-than what the cluster can schedule). Then generate; never edit the output by hand:
+(SKU, budget), `workload.trace` on `my-traces`, `sla`. Check that its `metadata.namespace`,
+`spec.objective.sla` (ttftMs, itlMs) and `spec.hardware.gpu.budget` are the user's; copy and change
+the copy if not. Write a Planner config JSON with PlannerConfig fields:
+
+```json
+{"optimization_target": "sla", "ttft_ms": 2000, "itl_ms": 25, "max_gpu_budget": 16,
+ "enable_load_scaling": true, "enable_throughput_scaling": false, "min_endpoint": 1}
+```
+
+`ttft_ms`/`itl_ms` are the user's SLA; `max_gpu_budget` is no more than the GPUs free now (the
+Planner does not check). Leave `enable_throughput_scaling` false unless Prometheus is installed.
+Then generate; never edit the output by hand:
 
 ```bash
 python3 examples/dgdr-planner/baseline_request.py search.yaml <recipe.yaml> \
   --name <name> --rope-theta <theta> --planner planner.json > request.yaml
-kubectl create --dry-run=server -f request.yaml && kubectl create -f request.yaml
+k create --dry-run=server -f request.yaml && k create -f request.yaml
 ```
 
 Admission rejects mismatches (recipe `--model` vs `spec.model`, mixed RoPE between workers); fix
@@ -82,10 +110,10 @@ the input, not the output.
 ### 3. Read the result
 
 ```bash
-kubectl get dgdrrun -w                       # Run <name>-<generation>; wait for Succeeded
-kubectl get dgdrrun <run> -o jsonpath='{.status.baseline}'
-for c in $(kubectl get dgdrrun <run> -o jsonpath='{.status.candidateRefs[*].name}'); do
-  kubectl get dgdc $c -o json | jq -c '{name: .metadata.name, gpus: .status.metrics.usedGpus,
+k get dgdrrun -w                             # Run <name>-<generation>; wait for Succeeded
+k get dgdrrun <run> -o jsonpath='{.status.baseline}'
+for c in $(k get dgdrrun <run> -o jsonpath='{.status.candidateRefs[*].name}'); do
+  k get dgdc $c -o json | jq -c '{name: .metadata.name, gpus: .status.metrics.usedGpus,
     goodput: .status.metrics.goodput_output_throughput_tok_s, delta: .status.delta,
     valid: ([.status.conditions[]? | select(.type=="Valid")][0].status),
     deployable: ([.status.conditions[]? | select(.type=="Deployable")][0] | {status, reason})}'
@@ -106,10 +134,10 @@ immutable: fix the Request (or the namespace) and let a new Run emit new Candida
 ### 5. Deploy unchanged (GPU gate)
 
 ```bash
-kubectl get dgdc <c> -o json | jq '{apiVersion: "nvidia.com/v1beta1", kind: "DynamoGraphDeployment",
+k get dgdc <c> -o json | jq '{apiVersion: "nvidia.com/v1beta1", kind: "DynamoGraphDeployment",
   metadata: {name: "<dgd>", namespace: .metadata.namespace}, spec: .spec}' > dgd.json
-kubectl create -f dgd.json
-kubectl wait dgd/<dgd> --for=jsonpath='{.status.state}'=successful --timeout=30m
+k create --dry-run=server -f dgd.json && k create -f dgd.json
+k wait dgd/<dgd> --for=jsonpath='{.status.state}'=successful --timeout=30m
 ```
 
 Check that the DGD spec still equals the Candidate spec (no edits). Then a streaming and a
@@ -128,11 +156,12 @@ in known-issues (a new replica is minutes, not seconds).
 Needs a frontend that records traces (cluster profile `frontend` section).
 
 ```bash
-python3 examples/dgdr-planner/refit.py cut <dgd> --minutes 20
-python3 examples/dgdr-planner/refit.py request <dgd> search.yaml --window <dgd>-<end>.jsonl.gz \
-  --name <dgd>-refit > refit.yaml && kubectl create -f refit.yaml   # wait for the Run
-python3 examples/dgdr-planner/refit.py diff <dgd> <candidate>        # show this to the user
-python3 examples/dgdr-planner/refit.py apply <dgd> <candidate> --approved <record.json> [--recreate]
+R="python3 examples/dgdr-planner/refit.py -n $NS"
+$R cut <dgd> --minutes 20
+$R request <dgd> search.yaml --window <dgd>-<end>.jsonl.gz \
+  --name <dgd>-refit > refit.yaml && k create -f refit.yaml   # wait for the Run
+$R diff <dgd> <candidate>        # show this to the user
+$R apply <dgd> <candidate> --approved <record.json> [--recreate]
 ```
 
 `apply` refuses if the DGD or the Candidate changed since the diff. Without `--recreate` it

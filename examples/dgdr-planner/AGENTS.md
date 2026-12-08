@@ -245,8 +245,10 @@ Pick one per cluster; DGDR does not choose it for you today.
   references it). A placeholder token does not help: it gets 401, and anonymous requests from a
   shared egress get 429.
 
-Then add a Planner. v1beta2 Requests have no Planner field, and `spec.overrides.dgd` cannot add a
-component, so add it when you export. [`candidate_to_dgd.py`](candidate_to_dgd.py) does what
+Then add a Planner. On this fork, `spec.planner` (`baseline_request.py --planner`) puts it in every
+Candidate, so the Candidate deploys with autoscaling as is (see `skills/dgdr-workload-fit`). On a
+platform without `spec.planner`, `spec.overrides.dgd` cannot add a component, so add it when you
+export. [`candidate_to_dgd.py`](candidate_to_dgd.py) does what
 v1beta1 DGDR did: a `Planner` component reading its config from a ConfigMap, and
 `scalingAdapter: {}` on the workers it scales (on v1beta1 the empty object is the opt-in; without
 it the Planner cannot change replicas). It fills `environment`, `backend`, `mode`, `model_name`
