@@ -19,7 +19,7 @@ env/aws-dev-02/cluster-profile.yaml) can be re-fit in four steps:
 
 The cut uses the Planner image's window cutter (dynamo.planner.retune.live.window_cut) in a Pod
 on the frontend's node (the trace claim may be ReadWriteOnce); a second Pod copies the window.
-Needs kubectl (namespace from --namespace, default dgdr) and PyYAML.
+Needs kubectl (context from --context, namespace from --namespace, default dgdr) and PyYAML.
 """
 import argparse
 import difflib
@@ -60,9 +60,13 @@ print(name, os.path.getsize("/out/" + name), "bytes")
 """
 
 
+# kubectl with the approved context (--context); every call goes through it.
+KUBECTL = ["kubectl"]
+
+
 def kubectl(ns, *args, input=None):
     result = subprocess.run(
-        ["kubectl", "-n", ns, *args], input=input, capture_output=True, text=True
+        [*KUBECTL, "-n", ns, *args], input=input, capture_output=True, text=True
     )
     if result.returncode != 0:
         sys.exit(f"kubectl {' '.join(args)}: {result.stderr.strip()}")
@@ -344,7 +348,7 @@ def cmd_apply(a):
     ]
     result = subprocess.run(
         [
-            "kubectl",
+            *KUBECTL,
             "-n",
             a.namespace,
             "patch",
@@ -387,7 +391,7 @@ def exists(a):
     """True or False when the API answers, None when it does not."""
     result = subprocess.run(
         [
-            "kubectl",
+            *KUBECTL,
             "-n",
             a.namespace,
             "get",
@@ -435,7 +439,7 @@ def recreate(a, record, proposed):
         options = {"kind": "DeleteOptions", "apiVersion": "v1", "preconditions": pre}
         options["propagationPolicy"] = "Foreground"
         result = subprocess.run(
-            ["kubectl", "delete", "--raw", path, "-f", "-"],
+            [*KUBECTL, "delete", "--raw", path, "-f", "-"],
             input=json.dumps(options),
             capture_output=True,
             text=True,
@@ -485,7 +489,7 @@ def create(a, old, proposed, saved):
     unresolved = saved + ".unresolved"
     os.replace(saved, unresolved)
     result = subprocess.run(
-        ["kubectl", "-n", a.namespace, "create", "-f", "-"],
+        [*KUBECTL, "-n", a.namespace, "create", "-f", "-"],
         input=new,
         capture_output=True,
         text=True,
@@ -516,6 +520,9 @@ def main(argv=None):
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
     )
     p.add_argument("--namespace", "-n", default="dgdr")
+    p.add_argument(
+        "--context", help="kube context for every kubectl call (default: current)"
+    )
     sub = p.add_subparsers(dest="cmd", required=True)
     c = sub.add_parser(
         "cut", help="cut a window of the DGD's recorded traffic onto PVC my-traces"
@@ -554,6 +561,8 @@ def main(argv=None):
         "--recreate", action="store_true", help="allow delete + create (an outage)"
     )
     a = p.parse_args(argv)
+    if a.context:
+        KUBECTL[1:] = ["--context", a.context]
     globals()["cmd_" + a.cmd](a)
 
 

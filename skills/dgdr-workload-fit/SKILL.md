@@ -60,27 +60,26 @@ logs) you do yourself. A search Run simulates on CPU; it holds no GPUs.
 
 ### 0. Bind the target once
 
-Every command below goes to one approved cluster and namespace. Set them once in the shell, check
-them, and use only `k` (never bare `kubectl`) and `-n "$NS"` for the helpers:
+Every command below goes to one approved kubeconfig, context and namespace, named on every call:
+use only `k` (never bare `kubectl`), and pass `CTX`/`NS` to the helpers. Each shell block starts with
+this preamble (a tool shell does not keep functions between calls) and `set -e`, so a failed check
+ends the block before any write:
 
 ```bash
-export KUBECONFIG=<approved kubeconfig>   # the helpers' own kubectl calls read this too
-NS=<approved namespace>
-[ "$(kubectl config current-context)" = "<approved context>" ] || echo "wrong context: stop"
-k() { kubectl -n "$NS" "$@"; }
-k auth can-i create dynamographdeploymentrequests.nvidia.com
+set -euo pipefail
+export KUBECONFIG=<approved kubeconfig>; CTX=<approved context>; NS=<approved namespace>
+k() { kubectl --context "$CTX" -n "$NS" "$@"; }
+k auth can-i create dynamographdeploymentrequests.nvidia.com   # "no" or a missing context stops the block
 ```
 
-`k create -f` refuses a file whose `metadata.namespace` differs from `$NS`, so a Request or DGD
-generated from a file for another namespace fails before it reaches the server.
-
-## Workflow
+`--context` on every call means the kubeconfig's current context is never used. `k create -f`
+refuses a file whose `metadata.namespace` differs from `$NS`.
 
 ### 1. Trace on a PVC
 
 Put the trace on PVC `my-traces` in `$NS`; the search file's `workload.trace.source.persistentVolumeClaim.subPath`
 names the file (the examples use `my-workload.jsonl.gz`). aws-dev-02:
-`VCKUBE="$KUBECONFIG" NS="$NS" examples/dgdr-planner/env/aws-dev-02/upload-trace.sh FILE my-workload.jsonl.gz`.
+`VCKUBE="$KUBECONFIG" CTX="$CTX" NS="$NS" examples/dgdr-planner/env/aws-dev-02/upload-trace.sh FILE my-workload.jsonl.gz`.
 
 ### 2. Request: recipe as baseline, search, Planner
 
@@ -156,7 +155,7 @@ in known-issues (a new replica is minutes, not seconds).
 Needs a frontend that records traces (cluster profile `frontend` section).
 
 ```bash
-R="python3 examples/dgdr-planner/refit.py -n $NS"
+R="python3 examples/dgdr-planner/refit.py --context $CTX -n $NS"
 $R cut <dgd> --minutes 20
 $R request <dgd> search.yaml --window <dgd>-<end>.jsonl.gz \
   --name <dgd>-refit > refit.yaml && k create -f refit.yaml   # wait for the Run
