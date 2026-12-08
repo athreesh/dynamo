@@ -101,7 +101,8 @@ func TestArgCheckRunsOnePodAndReadsItsResult(t *testing.T) {
 	}
 	condition, _ := dgdcPreflight(argCheckSpec(t, "nvcr.io/vllm:1"), nil, dgdcPreflightFacts{
 		exists: func(string, string) (bool, error) { return true, nil }, argCheck: got})
-	if condition.Reason != dgdcPreflightReasonEngineArgs || !strings.Contains(condition.Message, "--bogus") {
+	if condition.Reason != dgdcPreflightReasonEngineArgs || !strings.Contains(condition.Message, "--bogus") ||
+		strings.HasSuffix(condition.Message, "not checked: ") {
 		t.Fatalf("condition = %+v", condition)
 	}
 	got = setState(corev1.PodFailed, corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{ExitCode: 137, Reason: "OOMKilled"}})

@@ -290,7 +290,9 @@ func dgdcPreflight(spec map[string]any, annotations map[string]string, facts dgd
 	if clamp := annotations[dgdcContextClampAnnotation]; clamp != "" {
 		notes = append(notes, "context clamped: "+clamp)
 	}
-	notes = append(notes, "not checked: "+strings.Join(unchecked, ", "))
+	if len(unchecked) > 0 {
+		notes = append(notes, "not checked: "+strings.Join(unchecked, ", "))
+	}
 
 	// True only when every required check ran and passed; skipped checks make the result
 	// Unknown (PreflightIncomplete) rather than an unearned pass.

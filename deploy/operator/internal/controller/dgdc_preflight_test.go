@@ -278,3 +278,13 @@ func TestDGDCPreflightGreedyMissIsNotAShortage(t *testing.T) {
 		t.Fatalf("%q: want a proven shortage", unplaced)
 	}
 }
+
+func TestDGDCPreflightPassesWithEveryCheckRun(t *testing.T) {
+	facts := preflightFactsWith(map[string]bool{"PersistentVolumeClaim/model-cache": true}, 8)
+	facts.probeImage = func(string) imageprobe.Result { return imageprobe.Result{Found: true, Definite: true} }
+	facts.argCheck = &dgdcArgCheck{}
+	condition, _ := dgdcPreflight(preflightSpec(t, efaLimits, ""), nil, facts)
+	if condition.Status != metav1.ConditionTrue || condition.Reason != dgdcPreflightReasonPassed || condition.Message != "" {
+		t.Fatalf("condition = %+v; want PreflightPassed with no notes", condition)
+	}
+}
