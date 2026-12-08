@@ -15,6 +15,8 @@ Shape (all sections optional)::
       resources: {limits: {...}, requests: {...}}; securityContext: {...}
       resourcesPerGpu: {limits: {...}, requests: {...}}   # times the container's GPU count
     workers:   # worker, prefill and decode components; same fields as ``all``
+    frontend:  # frontend components; same fields as ``all`` (e.g. request-trace
+               # recording: DYN_REQUEST_TRACE* env and a trace volume)
     vllm:
       kvConnectorExtraConfig: {...}   # merged into --kv-transfer-config
     planner:
@@ -57,12 +59,12 @@ def validate_cluster_profile(profile: Any) -> dict[str, Any]:
     """Return the profile after checking its shape."""
     if not isinstance(profile, dict):
         raise ClusterProfileError("cluster profile must be an object")
-    unknown = set(profile) - {"all", "workers", "vllm", "planner"}
+    unknown = set(profile) - {"all", "workers", "frontend", "vllm", "planner"}
     if unknown:
         raise ClusterProfileError(
             f"unknown cluster profile sections: {sorted(unknown)}"
         )
-    for section in ("all", "workers"):
+    for section in ("all", "workers", "frontend"):
         patch = profile.get(section, {})
         if not isinstance(patch, dict):
             raise ClusterProfileError(f"cluster profile {section} must be an object")
@@ -221,6 +223,8 @@ def apply_cluster_profile(
                 f"component {component.get('name')!r} has no main container"
             )
         _apply_pod_patch(component, container, profile.get("all") or {})
+        if component.get("type") == "frontend":
+            _apply_pod_patch(component, container, profile.get("frontend") or {})
         if component.get("type") not in _WORKER_TYPES:
             continue
         _apply_pod_patch(component, container, profile.get("workers") or {})

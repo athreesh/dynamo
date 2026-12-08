@@ -34,3 +34,21 @@ planner:
   # 4 m 16 s pull + 40 s weights from FSx + ~2.5 min compile/graph capture ≈ 9 min). Candidate
   # Planners size scale-ups with it and raise it to what they observe.
   scaleUpLeadSeconds: 540
+frontend:
+  # Record every request's request_end trace (lengths, timing, prefix hash chain) so a re-fit can
+  # replay live traffic (examples/dgdr-planner/refit.py). One segment directory per frontend Pod on
+  # the request-traces claim (request-traces.yaml). The claim is ReadWriteOnce (EBS): keep one
+  # frontend replica, or use a ReadWriteMany claim for more.
+  env:
+  - name: DYN_POD_NAME
+    valueFrom: {fieldRef: {fieldPath: metadata.name}}
+  - {name: DYN_REQUEST_TRACE, value: "1"}
+  - {name: DYN_REQUEST_TRACE_RECORDS, value: request_end}
+  - {name: DYN_REQUEST_TRACE_SINKS, value: file}
+  - {name: DYN_REQUEST_TRACE_FILE_FORMAT, value: jsonl_gz}
+  - {name: DYN_REQUEST_TRACE_FILE_PATH, value: /trace/segments/$(DYN_POD_NAME)/req}
+  volumes:
+  - name: request-traces
+    persistentVolumeClaim: {claimName: request-traces}
+  volumeMounts:
+  - {name: request-traces, mountPath: /trace}

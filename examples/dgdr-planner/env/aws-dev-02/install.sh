@@ -56,6 +56,7 @@ for i in $(seq 90); do kubectl get ns >/dev/null 2>&1 && break; sleep 2; done
 kubectl get ns >/dev/null || { echo "vcluster API not reachable through $VCKUBE after 3 min" >&2; exit 1; }
 
 kubectl apply -f "$HERE/model-cache.yaml"
+kubectl apply -f "$HERE/request-traces.yaml"
 # update (not build): rebuilds the local operator subchart so fork chart changes are installed.
 helm dependency update --skip-refresh "$REPO/deploy/helm/charts/platform" >/dev/null
 "$HERE/check-images.sh"

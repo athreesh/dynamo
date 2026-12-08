@@ -143,6 +143,45 @@ def test_frontend_gets_only_the_all_section() -> None:
     )
 
 
+# Request-trace recording as the aws-dev-02 profile sets it.
+_TRACES = {
+    "env": [
+        {
+            "name": "DYN_POD_NAME",
+            "valueFrom": {"fieldRef": {"fieldPath": "metadata.name"}},
+        },
+        {"name": "DYN_REQUEST_TRACE", "value": "1"},
+        {
+            "name": "DYN_REQUEST_TRACE_FILE_PATH",
+            "value": "/trace/segments/$(DYN_POD_NAME)/req",
+        },
+    ],
+    "volumes": [
+        {"name": "trace", "persistentVolumeClaim": {"claimName": "request-traces"}}
+    ],
+    "volumeMounts": [{"name": "trace", "mountPath": "/trace"}],
+}
+
+
+def test_frontend_section_reaches_only_frontends() -> None:
+    dgd = _dgd()
+    apply_cluster_profile(dgd, {**_PROFILE, "frontend": _TRACES}, "vllm")
+
+    components = _components(dgd)
+    frontend = _main(components["Frontend"])
+    assert [e["name"] for e in frontend["env"]] == [
+        "HF_HOME",
+        "DYN_POD_NAME",
+        "DYN_REQUEST_TRACE",
+        "DYN_REQUEST_TRACE_FILE_PATH",
+    ]
+    assert {"name": "trace", "mountPath": "/trace"} in frontend["volumeMounts"]
+    for worker in ("prefill", "decode"):
+        main = _main(components[worker])
+        assert not any(e["name"].startswith("DYN_REQUEST_TRACE") for e in main["env"])
+        assert all(m["name"] != "trace" for m in main["volumeMounts"])
+
+
 def test_per_gpu_resources_scale_with_tensor_parallelism() -> None:
     dgd = _dgd(prefill_gpus=2)
     apply_cluster_profile(dgd, _PROFILE, "vllm")

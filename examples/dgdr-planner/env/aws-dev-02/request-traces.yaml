@@ -1,0 +1,9 @@
+# Apply inside the vcluster. Holds the frontends' request-trace segments (cluster-profile.yaml,
+# frontend section). EBS gp3 through the host's default class: ReadWriteOnce, so one frontend
+# replica, and refit.py runs its window cut on the frontend's node.
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata: {name: request-traces, namespace: dgdr}
+spec:
+  accessModes: [ReadWriteOnce]
+  resources: {requests: {storage: 10Gi}}
