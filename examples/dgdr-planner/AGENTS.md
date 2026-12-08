@@ -322,6 +322,11 @@ Live retune never changes parallelism, mode, batch limits or engine version. To 
    window.
 2. Run steps 2–4 with `workload.trace.source.persistentVolumeClaim.subPath` pointing at them,
    with the current deployment pinned as the baseline instead of the recipe.
+   [`refit.py`](refit.py) does this for one window on a deployment whose frontend records
+   traces (cluster profile `frontend` section): `cut` copies the window onto `my-traces`,
+   `request` writes the Request with the running DGD as `spec.baseline`, `diff` shows what a
+   Candidate would change and saves what was reviewed, and `apply --approved <record>` rolls it
+   out only if neither the DGD nor the Candidate changed since that diff.
 3. Promote only if the winner beats the current shape on every chosen window by more than the
    noise, and the step-5 measured gap is small. Then roll the new DGD out, and keep the Planner and
    retune settings.
