@@ -139,6 +139,10 @@ class PlannerScalingState(LoadScalingMixin, ThroughputScalingMixin):
         self._startup_since: dict[str, tuple[float, int, int, Optional[float]]] = {}
         # Pools whose pending replicas this Planner decided to cancel.
         self._startup_cancelled: set[str] = set()
+        # Pools this Planner decided to scale up, and startups set aside on a
+        # tick that looked like a decided cancellation (S045).
+        self._startup_raised: set[str] = set()
+        self._startup_suspended: dict[str, tuple[float, int, int, Optional[float]]] = {}
         self._observed_scale_up_s: float = 0.0
         self._pending_num_p = 0
         self._pending_num_d = 0
@@ -385,18 +389,24 @@ class PlannerScalingState(LoadScalingMixin, ThroughputScalingMixin):
             if decision.num_prefill is None and decision.num_decode is None:
                 decision = None
         self._after_load_decision(decision)
-        self._note_startup_cancellation(decision)
+        self._note_startup_decision(decision)
         return decision
 
-    def _note_startup_cancellation(self, decision: Optional[ScalingDecision]) -> None:
+    def _note_startup_decision(self, decision: Optional[ScalingDecision]) -> None:
+        """Record which pools this Planner decided to cancel a startup of, or
+        to scale up; the startup timer cannot tell them apart from counts."""
         if decision is None:
             return
         for pool, target, ready, pending in (
             ("prefill", decision.num_prefill, self._num_p_workers, self._pending_num_p),
             ("decode", decision.num_decode, self._num_d_workers, self._pending_num_d),
         ):
-            if pending and target is not None and target < ready + pending:
+            if target is None:
+                continue
+            if pending and target < ready + pending:
                 self._startup_cancelled.add(pool)
+            elif target > ready + pending:
+                self._startup_raised.add(pool)
 
     def _reconcile_dropped_load_change(self) -> None:
         """Give the cooldown back to the pools of the last change when the
@@ -561,7 +571,7 @@ class PlannerScalingState(LoadScalingMixin, ThroughputScalingMixin):
                 mode,
                 predicted_kv_hit_rate,
             )
-        self._note_startup_cancellation(decision)
+        self._note_startup_decision(decision)
         return decision
 
     def diagnostics(self) -> TickDiagnostics:
@@ -654,11 +664,19 @@ class PlannerScalingState(LoadScalingMixin, ThroughputScalingMixin):
             start = self._startup_since.get(pool)
             if pending:
                 if start is None:
+                    # Pending again with no scale-up decided since: the
+                    # cancellation was not applied, so the startup goes on.
+                    suspended = self._startup_suspended.pop(pool, None)
+                    if pool not in self._startup_raised:
+                        start = suspended
                     self._startup_cancelled.discard(pool)
+                    self._startup_raised.discard(pool)
                 since, ready_before = (now, ready) if start is None else start[:2]
                 self._startup_since[pool] = (since, ready_before, ready + pending, None)
                 continue
             if start is None:
+                if not scaling:
+                    self._startup_suspended.pop(pool, None)
                 continue
             since, ready_before, target, end = start
             if ready > ready_before and end is None:
@@ -671,7 +689,10 @@ class PlannerScalingState(LoadScalingMixin, ThroughputScalingMixin):
                 continue
             del self._startup_since[pool]
             self._startup_cancelled.discard(pool)
-            if end is None:  # settled without new replicas: cancelled
+            if end is None:  # cancelled, or set aside until pending returns
+                if cancelled and scaling:
+                    self._startup_raised.discard(pool)
+                    self._startup_suspended[pool] = start
                 continue
             end = now if ready >= target else end
             took = end - since

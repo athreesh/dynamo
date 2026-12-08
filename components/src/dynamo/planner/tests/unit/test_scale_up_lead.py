@@ -223,8 +223,40 @@ def test_restart_after_a_full_cancellation_is_timed_from_the_restart():
         )
 
     observe(100.0, 1, 1)
-    state._note_startup_cancellation(ScalingDecision(num_prefill=1, num_decode=None))
+    state._note_startup_decision(ScalingDecision(num_prefill=1, num_decode=None))
     observe(300.0, 1, 0)
+    state._note_startup_decision(ScalingDecision(num_prefill=2, num_decode=None))
     observe(700.0, 1, 1)
     observe(800.0, 2, 0)
     assert state._scale_up_lead_s() == 100.0
+
+
+def test_held_cancellation_does_not_reset_the_startup():
+    # S045: the cancellation decided at 100 is never written (unobserved
+    # generation), and the same gap hides pending at 300; pending returns at
+    # 315 with no new scale-up and the replica is Ready at 700.
+    from dynamo.planner.core.types import ScalingDecision
+
+    state = _state()
+    for now, ready, pending in (
+        (100.0, 1, 1),
+        (300.0, 1, 0),
+        (315.0, 1, 1),
+        (700.0, 2, 0),
+    ):
+        if now == 300.0:
+            state._note_startup_decision(
+                ScalingDecision(num_prefill=1, num_decode=None)
+            )
+        state.observe_clock(now)
+        state.observe_worker_counts(
+            WorkerCounts(
+                ready_num_prefill=ready,
+                pending_num_prefill=pending,
+                prefill_scaling_in_progress=now < 700.0,
+                ready_num_decode=1,
+                pending_num_decode=0,
+                decode_scaling_in_progress=now < 700.0,
+            )
+        )
+    assert state._scale_up_lead_s() == 600.0
