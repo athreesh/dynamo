@@ -45,7 +45,10 @@ const (
 	dgdcPreflightInterval              = 2 * time.Minute
 	dgdcImageProbeTTL                  = 10 * time.Minute
 	dgdcContextClampAnnotation         = "nvidia.com/dgdr-context-clamp"
-	gpuResourceName                    = "nvidia.com/gpu"
+	// dgdcNodeGPUsAnnotation is the cluster profile's GPUs per node (capacity.gpusPerNode),
+	// used for GPU fit when no visible node reports nvidia.com/gpu.
+	dgdcNodeGPUsAnnotation = "nvidia.com/dgdr-node-gpus"
+	gpuResourceName        = "nvidia.com/gpu"
 )
 
 // rdmaResource reports whether a container resource name is an RDMA device plugin resource.
@@ -183,14 +186,21 @@ func dgdcPreflight(spec map[string]any, annotations map[string]string, facts dgd
 				"(measured on H100: p50 TTFT 41.5 s vs 0.42 s over EFA); add the fabric to the platform cluster profile",
 			strings.Join(workersWithoutRDMA, ", "))})
 	}
+	nodeGPUs, nodeSource := facts.maxNodeGPUs, "the largest node has %d allocatable"
+	if stated, err := strconv.ParseInt(annotations[dgdcNodeGPUsAnnotation], 10, 64); nodeGPUs == 0 && err == nil && stated > 0 {
+		nodeGPUs, nodeSource = stated, "the cluster profile states %d per node"
+		if maxWorkerGPUs > 0 {
+			notes = append(notes, fmt.Sprintf("GPU fit checked against the cluster profile's %d GPUs per node, not live capacity", stated))
+		}
+	}
 	switch {
 	case maxWorkerGPUs == 0:
-	case facts.maxNodeGPUs == 0:
-		unchecked = append(unchecked, "GPU fit (no visible node reports nvidia.com/gpu)")
-	case maxWorkerGPUs > facts.maxNodeGPUs:
+	case nodeGPUs == 0:
+		unchecked = append(unchecked, "GPU fit (no visible node reports nvidia.com/gpu and the cluster profile states no capacity)")
+	case maxWorkerGPUs > nodeGPUs:
 		problems = append(problems, dgdcPreflightProblem{dgdcPreflightReasonInsufficientGPU, fmt.Sprintf(
-			"worker %s needs %d GPUs on one node but the largest node has %d allocatable",
-			maxWorker, maxWorkerGPUs, facts.maxNodeGPUs)})
+			"worker %s needs %d GPUs on one node but "+nodeSource,
+			maxWorker, maxWorkerGPUs, nodeGPUs)})
 	}
 	if clamp := annotations[dgdcContextClampAnnotation]; clamp != "" {
 		notes = append(notes, "context clamped: "+clamp)

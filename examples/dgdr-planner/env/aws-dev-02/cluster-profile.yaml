@@ -57,3 +57,7 @@ frontend:
     persistentVolumeClaim: {claimName: request-traces}
   volumeMounts:
   - {name: request-traces, mountPath: /trace}
+capacity:
+  # p5.48xlarge: 8 H100 per node. The vcluster syncs no host nodes, so preflight checks GPU fit
+  # against this statement rather than live allocatable.
+  gpusPerNode: 8

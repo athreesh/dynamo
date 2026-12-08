@@ -292,3 +292,20 @@ def test_bad_planner_section_is_rejected(planner) -> None:
 def test_bad_annotations_are_rejected(annotations) -> None:
     with pytest.raises(ClusterProfileError, match="annotations"):
         validate_cluster_profile({"frontend": {"annotations": annotations}})
+
+
+def test_capacity_annotates_the_candidate() -> None:
+    dgd = {"spec": {"components": [{"name": "Frontend", "type": "frontend"}]}}
+    dgd["spec"]["components"][0]["podTemplate"] = {
+        "spec": {"containers": [{"name": "main"}]}
+    }
+    apply_cluster_profile(dgd, {"capacity": {"gpusPerNode": 8}}, "vllm")
+    assert dgd["metadata"]["annotations"] == {"nvidia.com/dgdr-node-gpus": "8"}
+
+
+@pytest.mark.parametrize(
+    "capacity", [[], {"gpusPerNode": 0}, {"gpusPerNode": "8"}, {"gpus": 8}]
+)
+def test_bad_capacity_is_rejected(capacity) -> None:
+    with pytest.raises(ClusterProfileError, match="capacity"):
+        validate_cluster_profile({"capacity": capacity})

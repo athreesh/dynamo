@@ -87,7 +87,7 @@ func TestDGDCPreflightNotesUncheckedGPUsAndContextClamp(t *testing.T) {
 		map[string]string{dgdcContextClampAnnotation: "clamped to 40960"},
 		preflightFactsWith(map[string]bool{"PersistentVolumeClaim/model-cache": true}, 0))
 	if condition.Status != metav1.ConditionUnknown ||
-		!strings.Contains(condition.Message, "GPU fit (no visible node reports nvidia.com/gpu)") ||
+		!strings.Contains(condition.Message, "GPU fit (no visible node reports nvidia.com/gpu and the cluster profile states no capacity)") ||
 		!strings.Contains(condition.Message, "context clamped: clamped to 40960") {
 		t.Fatalf("condition = %+v, want incomplete with notes", condition)
 	}
@@ -127,4 +127,24 @@ func TestDGDCPreflightProbesEveryImage(t *testing.T) {
 	check(metav1.ConditionUnknown, dgdcPreflightReasonIncomplete, "image pullability (nvcr.io/vllm:typo: dial tcp: i/o timeout)")
 	results["nvcr.io/vllm:typo"] = imageprobe.Result{Found: true, Definite: true}
 	check(metav1.ConditionUnknown, dgdcPreflightReasonIncomplete, "not checked: engine argument parsing")
+}
+
+func TestDGDCPreflightUsesStatedCapacityWhenNodesReportNoGPUs(t *testing.T) {
+	facts := preflightFactsWith(map[string]bool{"PersistentVolumeClaim/model-cache": true}, 0)
+	stated := map[string]string{dgdcNodeGPUsAnnotation: "8"}
+	condition, _ := dgdcPreflight(preflightSpec(t, efaLimits, ""), stated, facts)
+	if strings.Contains(condition.Message, "GPU fit (") ||
+		!strings.Contains(condition.Message, "cluster profile's 8 GPUs per node, not live capacity") {
+		t.Fatalf("condition = %+v, want GPU fit checked against the stated capacity", condition)
+	}
+	condition, _ = dgdcPreflight(preflightSpec(t, `{"nvidia.com/gpu":"16","vpc.amazonaws.com/efa":"16"}`, ""), stated, facts)
+	if condition.Reason != dgdcPreflightReasonInsufficientGPU || !strings.Contains(condition.Message, "cluster profile states 8 per node") {
+		t.Fatalf("condition = %+v, want NoNodeFitsWorker against the stated capacity", condition)
+	}
+	// A visible node wins over the statement.
+	condition, _ = dgdcPreflight(preflightSpec(t, efaLimits, ""), stated,
+		preflightFactsWith(map[string]bool{"PersistentVolumeClaim/model-cache": true}, 2))
+	if condition.Reason != dgdcPreflightReasonInsufficientGPU || !strings.Contains(condition.Message, "largest node has 2") {
+		t.Fatalf("condition = %+v, want live nodes to win", condition)
+	}
 }

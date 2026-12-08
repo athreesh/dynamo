@@ -22,6 +22,10 @@ Shape (all sections optional)::
     planner:
       scaleUpLeadSeconds: 540   # measured pull + load + init of one replica; the
                                 # default scale_up_lead_seconds of Candidate Planners
+    capacity:
+      gpusPerNode: 8   # GPUs on this cluster's largest GPU node; written to each Candidate
+                       # as nvidia.com/dgdr-node-gpus so preflight can check GPU fit where
+                       # the operator cannot see nodes (e.g. a vcluster without node sync)
 
 Merging only adds: values the Candidate already sets (its GPU count, an env var,
 a volume of the same name) win, so a profile cannot change what was evaluated.
@@ -50,6 +54,7 @@ _POD_FIELDS = frozenset(
 _GPU_RESOURCE = "nvidia.com/gpu"
 _QUANTITY = re.compile(r"^([0-9]+)([KMGT]i)?$")
 _KV_TRANSFER_ARG = "--kv-transfer-config"
+NODE_GPUS_ANNOTATION = "nvidia.com/dgdr-node-gpus"
 
 
 class ClusterProfileError(ValueError):
@@ -60,7 +65,14 @@ def validate_cluster_profile(profile: Any) -> dict[str, Any]:
     """Return the profile after checking its shape."""
     if not isinstance(profile, dict):
         raise ClusterProfileError("cluster profile must be an object")
-    unknown = set(profile) - {"all", "workers", "frontend", "vllm", "planner"}
+    unknown = set(profile) - {
+        "all",
+        "workers",
+        "frontend",
+        "vllm",
+        "planner",
+        "capacity",
+    }
     if unknown:
         raise ClusterProfileError(
             f"unknown cluster profile sections: {sorted(unknown)}"
@@ -102,6 +114,18 @@ def validate_cluster_profile(profile: Any) -> dict[str, Any]:
     if isinstance(lead, bool) or not isinstance(lead, (int, float)) or lead < 0:
         raise ClusterProfileError(
             "cluster profile planner.scaleUpLeadSeconds must be a number >= 0"
+        )
+    capacity = profile.get("capacity", {})
+    gpus = capacity.get("gpusPerNode", 1) if isinstance(capacity, dict) else None
+    if (
+        not isinstance(capacity, dict)
+        or set(capacity) - {"gpusPerNode"}
+        or isinstance(gpus, bool)
+        or not isinstance(gpus, int)
+        or gpus < 1
+    ):
+        raise ClusterProfileError(
+            "cluster profile capacity must be an object with gpusPerNode, an integer >= 1"
         )
     return profile
 
@@ -227,6 +251,11 @@ def apply_cluster_profile(
 
     validate_cluster_profile(profile)
     extra = (profile.get("vllm") or {}).get("kvConnectorExtraConfig") or {}
+    gpus = (profile.get("capacity") or {}).get("gpusPerNode")
+    if gpus is not None:
+        metadata = dgd.setdefault("metadata", {})
+        annotations = metadata.get("annotations") or {}
+        metadata["annotations"] = {**annotations, NODE_GPUS_ANNOTATION: str(gpus)}
     for component in dgd.get("spec", {}).get("components", []):
         if not isinstance(component, dict):
             continue
