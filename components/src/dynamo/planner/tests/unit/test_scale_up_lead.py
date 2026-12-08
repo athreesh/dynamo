@@ -290,3 +290,34 @@ def test_held_cancellation_whose_replica_turns_ready_in_a_gap_is_timed():
             )
         )
     assert state._scale_up_lead_s() == 600.0
+
+
+def test_held_two_replica_startup_waits_for_both_replicas():
+    # S047: two pending at 100; held cancellation; the first replica is Ready
+    # on an unverified tick at 205, the second at 700.
+    from dynamo.planner.core.types import ScalingDecision
+
+    state = _state()
+    for now, ready, pending in (
+        (100.0, 1, 2),
+        (200.0, 1, 0),
+        (205.0, 2, 0),
+        (690.0, 2, 0),
+        (700.0, 3, 0),
+    ):
+        if now == 200.0:
+            state._note_startup_decision(
+                ScalingDecision(num_prefill=1, num_decode=None)
+            )
+        state.observe_clock(now)
+        state.observe_worker_counts(
+            WorkerCounts(
+                ready_num_prefill=ready,
+                pending_num_prefill=pending,
+                prefill_scaling_in_progress=now < 700.0,
+                ready_num_decode=1,
+                pending_num_decode=0,
+                decode_scaling_in_progress=now < 700.0,
+            )
+        )
+    assert state._scale_up_lead_s() == 600.0

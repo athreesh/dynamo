@@ -679,9 +679,10 @@ class PlannerScalingState(LoadScalingMixin, ThroughputScalingMixin):
                 if (
                     held is not None
                     and pool not in self._startup_raised
-                    and ready > held[1]
+                    and (ready >= held[2] or (not scaling and ready > held[1]))
                 ):
-                    # The held startup became Ready while a gap hid it (S046).
+                    # The held startup became Ready while a gap hid it: all of
+                    # it, or as much as there is once settled (S046, S047).
                     del self._startup_suspended[pool]
                     self._record_scale_up(pool, now - held[0])
                 elif not scaling:
