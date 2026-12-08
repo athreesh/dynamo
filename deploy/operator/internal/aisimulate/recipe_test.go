@@ -113,6 +113,27 @@ func TestParseRecipeV1beta1Aggregated(t *testing.T) {
 	}
 }
 
+func TestParseRecipeLoneDecodeIsAggregated(t *testing.T) {
+	dgd := map[string]any{"spec": map[string]any{"components": []any{
+		map[string]any{"name": "Frontend", "type": "frontend"},
+		map[string]any{"name": "Planner", "type": "planner"},
+		map[string]any{"name": "worker", "type": "decode", "podTemplate": map[string]any{"spec": map[string]any{
+			"containers": []any{map[string]any{"name": "main", "command": []any{"python3", "-m", "dynamo.vllm"},
+				"args": []any{"--model", "Qwen/Qwen3-32B", "--tensor-parallel-size", "4"}}},
+		}}},
+	}}}
+	recipe, err := ParseRecipe(dgd)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := dig(t, recipe.Pin, "engine", "mode"); got != "aggregated" {
+		t.Fatalf("mode = %v", got)
+	}
+	if got := dig(t, recipe.Pin, "engine", "workers", "aggregated", "parallelism", "tensor"); got != int64(4) {
+		t.Fatalf("tensor = %v", got)
+	}
+}
+
 func TestParseRecipeRejects(t *testing.T) {
 	worker := func(script string) map[string]any {
 		return map[string]any{"spec": map[string]any{"services": map[string]any{"W": map[string]any{

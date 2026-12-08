@@ -167,6 +167,11 @@ func recipeWorkers(spec map[string]any) ([]recipeWorker, error) {
 			return nil, err
 		}
 	}
+	// A lone decode worker serves whole requests: the DGDs DGDR generates for aggregated
+	// Candidates type their worker decode, and a running one is a re-fit baseline.
+	if len(out) == 1 && out[0].role == "decode" {
+		out[0].role = "aggregated"
+	}
 	return out, nil
 }
 
