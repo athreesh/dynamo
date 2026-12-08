@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/ai-dynamo/dynamo/deploy/operator/internal/imageprobe"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
@@ -90,4 +91,40 @@ func TestDGDCPreflightNotesUncheckedGPUsAndContextClamp(t *testing.T) {
 		!strings.Contains(condition.Message, "context clamped: clamped to 40960") {
 		t.Fatalf("condition = %+v, want incomplete with notes", condition)
 	}
+}
+
+func TestDGDCPreflightProbesEveryImage(t *testing.T) {
+	spec := preflightSpec(t, efaLimits, "")
+	for i, raw := range spec["components"].([]any) {
+		container := nestedMap(raw.(map[string]any), "podTemplate", "spec")["containers"].([]any)[0].(map[string]any)
+		container["image"] = []string{"nvcr.io/frontend:1", "nvcr.io/vllm:typo", "nvcr.io/vllm:typo"}[i]
+	}
+	results := map[string]imageprobe.Result{"nvcr.io/frontend:1": {Found: true, Definite: true}}
+	var probed []string
+	facts := preflightFactsWith(map[string]bool{"PersistentVolumeClaim/model-cache": true}, 8)
+	facts.probeImage = func(image string) imageprobe.Result {
+		probed = append(probed, image)
+		return results[image]
+	}
+	check := func(want metav1.ConditionStatus, reason string, contains ...string) {
+		t.Helper()
+		condition, err := dgdcPreflight(spec, nil, facts)
+		if err != nil || condition.Status != want || condition.Reason != reason {
+			t.Fatalf("condition = %+v, err %v; want %s %s", condition, err, want, reason)
+		}
+		for _, text := range contains {
+			if !strings.Contains(condition.Message, text) {
+				t.Fatalf("message %q lacks %q", condition.Message, text)
+			}
+		}
+	}
+	results["nvcr.io/vllm:typo"] = imageprobe.Result{Definite: true, Detail: "registry has no such manifest"}
+	check(metav1.ConditionFalse, dgdcPreflightReasonImage, "nvcr.io/vllm:typo (registry has no such manifest)")
+	if strings.Join(probed, ",") != "nvcr.io/frontend:1,nvcr.io/vllm:typo" {
+		t.Fatalf("probed %v; want each distinct image once, sorted", probed)
+	}
+	results["nvcr.io/vllm:typo"] = imageprobe.Result{Detail: "dial tcp: i/o timeout"}
+	check(metav1.ConditionUnknown, dgdcPreflightReasonIncomplete, "image pullability (nvcr.io/vllm:typo: dial tcp: i/o timeout)")
+	results["nvcr.io/vllm:typo"] = imageprobe.Result{Found: true, Definite: true}
+	check(metav1.ConditionUnknown, dgdcPreflightReasonIncomplete, "not checked: engine argument parsing")
 }

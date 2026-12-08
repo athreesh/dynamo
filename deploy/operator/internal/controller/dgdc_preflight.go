@@ -9,12 +9,15 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net/http"
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	nvidiacomv1beta2 "github.com/ai-dynamo/dynamo/deploy/operator/api/v1beta2"
+	"github.com/ai-dynamo/dynamo/deploy/operator/internal/imageprobe"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
@@ -25,8 +28,8 @@ import (
 )
 
 // DGDCConditionDeployable reports GPU-free preflight checks: whether the Candidate's DGD,
-// applied unchanged now, references only objects that exist, fits the cluster's GPU nodes,
-// and has an RDMA fabric for disaggregated KV transfer. False names every failed check;
+// applied unchanged now, references only objects that exist, names images its pull secrets can
+// pull, fits the cluster's GPU nodes, and has an RDMA fabric for disaggregated KV transfer. False names every failed check;
 // Unknown (PreflightIncomplete) means nothing failed but a required check could not run
 // (listed in the message); True means every check ran and passed. Re-evaluated periodically.
 const DGDCConditionDeployable = "Deployable"
@@ -35,10 +38,12 @@ const (
 	dgdcPreflightReasonPassed          = "PreflightPassed"
 	dgdcPreflightReasonIncomplete      = "PreflightIncomplete"
 	dgdcPreflightReasonMissingRef      = "MissingReference"
+	dgdcPreflightReasonImage           = "ImageNotPullable"
 	dgdcPreflightReasonNoRDMA          = "NoRDMAForDisaggregatedKV"
 	dgdcPreflightReasonInsufficientGPU = "NoNodeFitsWorker"
 	dgdcPreflightReasonUnparseable     = "SpecUnreadable"
 	dgdcPreflightInterval              = 2 * time.Minute
+	dgdcImageProbeTTL                  = 10 * time.Minute
 	dgdcContextClampAnnotation         = "nvidia.com/dgdr-context-clamp"
 	gpuResourceName                    = "nvidia.com/gpu"
 )
@@ -55,6 +60,9 @@ type dgdcPreflightFacts struct {
 	exists func(kind, name string) (bool, error)
 	// maxNodeGPUs is the largest nvidia.com/gpu allocatable on any node, or 0 when no node reports GPUs.
 	maxNodeGPUs int64
+	// probeImage asks the image's registry whether the namespace's pull secrets can pull it;
+	// nil leaves image pullability unchecked.
+	probeImage func(image string) imageprobe.Result
 }
 
 type dgdcPreflightProblem struct {
@@ -71,9 +79,10 @@ func dgdcPreflight(spec map[string]any, annotations map[string]string, facts dgd
 	var problems []dgdcPreflightProblem
 	var notes []string
 	// Required checks this controller could not run; any of them keeps the result Unknown.
-	unchecked := []string{"image pullability", "engine argument parsing"}
+	var unchecked []string
 
 	refs := map[dgdcRef]bool{}
+	images := map[string]bool{}
 	hasPrefill, hasDecode := false, false
 	var workersWithoutRDMA []string
 	var maxWorkerGPUs int64
@@ -89,6 +98,15 @@ func dgdcPreflight(spec map[string]any, annotations map[string]string, facts dgd
 		hasDecode = hasDecode || kind == "decode"
 		podSpec := nestedMap(component, "podTemplate", "spec")
 		collectPodRefs(podSpec, refs)
+		for _, key := range []string{"containers", "initContainers"} {
+			list, _ := podSpec[key].([]any)
+			for _, rawContainer := range list {
+				container, _ := rawContainer.(map[string]any)
+				if image, _ := container["image"].(string); image != "" {
+					images[image] = true
+				}
+			}
+		}
 		containers, _ := podSpec["containers"].([]any)
 		for _, rawContainer := range containers {
 			container, ok := rawContainer.(map[string]any)
@@ -134,6 +152,30 @@ func dgdcPreflight(spec map[string]any, annotations map[string]string, facts dgd
 			"missing in this namespace: %s; create them, mark the reference optional, or remove it with a Request override",
 			strings.Join(missing, ", "))})
 	}
+	if facts.probeImage == nil {
+		unchecked = append(unchecked, "image pullability")
+	} else {
+		var refused, undecided []string
+		for _, image := range sortedKeys(images) {
+			result := facts.probeImage(image)
+			switch {
+			case result.Found:
+			case result.Definite:
+				refused = append(refused, image+" ("+result.Detail+")")
+			default:
+				undecided = append(undecided, image+": "+result.Detail)
+			}
+		}
+		if len(refused) > 0 {
+			problems = append(problems, dgdcPreflightProblem{dgdcPreflightReasonImage, fmt.Sprintf(
+				"cannot pull %s with this namespace's pull secrets; fix the tag or add a kubernetes.io/dockerconfigjson Secret for the registry",
+				strings.Join(refused, ", "))})
+		}
+		if len(undecided) > 0 {
+			unchecked = append(unchecked, "image pullability ("+strings.Join(undecided, "; ")+")")
+		}
+	}
+	unchecked = append(unchecked, "engine argument parsing")
 	if hasPrefill && hasDecode && len(workersWithoutRDMA) > 0 {
 		sort.Strings(workersWithoutRDMA)
 		problems = append(problems, dgdcPreflightProblem{dgdcPreflightReasonNoRDMA, fmt.Sprintf(
@@ -220,6 +262,15 @@ func addRef(refs map[dgdcRef]bool, kind string, name any, optional bool) {
 	}
 }
 
+func sortedKeys(set map[string]bool) []string {
+	out := make([]string, 0, len(set))
+	for key := range set {
+		out = append(out, key)
+	}
+	sort.Strings(out)
+	return out
+}
+
 func sortedRefs(refs map[dgdcRef]bool) []dgdcRef {
 	out := make([]dgdcRef, 0, len(refs))
 	for ref := range refs {
@@ -265,6 +316,16 @@ type DynamoGraphDeploymentCandidatePreflightReconciler struct {
 	// APIReader reads referenced objects and nodes uncached, so preflight starts no
 	// cluster-wide informers on Secrets or Nodes.
 	APIReader client.Reader
+	// HTTPClient reaches image registries; nil leaves image pullability unchecked.
+	HTTPClient *http.Client
+
+	probeMu    sync.Mutex
+	probeCache map[string]dgdcImageProbe
+}
+
+type dgdcImageProbe struct {
+	result imageprobe.Result
+	at     time.Time
 }
 
 // +kubebuilder:rbac:groups=nvidia.com,resources=dynamographdeploymentcandidates,verbs=get;list;watch
@@ -289,6 +350,7 @@ func (r *DynamoGraphDeploymentCandidatePreflightReconciler) Reconcile(ctx contex
 		condition, err = dgdcPreflight(spec, candidate.Annotations, dgdcPreflightFacts{
 			exists:      r.existsIn(ctx, candidate.Namespace),
 			maxNodeGPUs: maxGPUs,
+			probeImage:  r.imageProber(ctx, candidate.Namespace),
 		})
 		if err != nil {
 			return ctrl.Result{}, err
@@ -324,6 +386,59 @@ func (r *DynamoGraphDeploymentCandidatePreflightReconciler) existsIn(ctx context
 			return false, nil
 		}
 		return err == nil, err
+	}
+}
+
+// imageProber probes with every kubernetes.io/dockerconfigjson Secret in the namespace, which
+// is what the operator attaches to the pods it renders for a registry. Only successes are
+// cached (dgdcImageProbeTTL, per namespace and image), so a fixed tag or a new pull secret
+// clears a failure at the next reconcile.
+func (r *DynamoGraphDeploymentCandidatePreflightReconciler) imageProber(ctx context.Context, namespace string) func(string) imageprobe.Result {
+	if r.HTTPClient == nil {
+		return nil
+	}
+	var configs [][]byte
+	var listErr error
+	loaded := false
+	return func(image string) imageprobe.Result {
+		key := namespace + "/" + image
+		r.probeMu.Lock()
+		cached, ok := r.probeCache[key]
+		r.probeMu.Unlock()
+		if ok && time.Since(cached.at) < dgdcImageProbeTTL {
+			return cached.result
+		}
+		ref, err := imageprobe.Parse(image)
+		if err != nil {
+			return imageprobe.Result{Definite: true, Detail: err.Error()}
+		}
+		if !loaded {
+			loaded = true
+			secrets := &corev1.SecretList{}
+			listErr = r.APIReader.List(ctx, secrets, client.InNamespace(namespace))
+			for _, secret := range secrets.Items {
+				if secret.Type == corev1.SecretTypeDockerConfigJson {
+					configs = append(configs, secret.Data[corev1.DockerConfigJsonKey])
+				}
+			}
+		}
+		if listErr != nil {
+			return imageprobe.Result{Detail: "listing pull secrets: " + listErr.Error()}
+		}
+		creds, err := imageprobe.CredentialsFor(ref.Registry, configs)
+		if err != nil {
+			return imageprobe.Result{Detail: err.Error()}
+		}
+		result := imageprobe.ProbeWith(ctx, r.HTTPClient, "https", ref, creds)
+		if result.Found {
+			r.probeMu.Lock()
+			if r.probeCache == nil {
+				r.probeCache = map[string]dgdcImageProbe{}
+			}
+			r.probeCache[key] = dgdcImageProbe{result: result, at: time.Now()}
+			r.probeMu.Unlock()
+		}
+		return result
 	}
 }
 

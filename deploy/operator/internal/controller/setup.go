@@ -7,6 +7,8 @@ package controller
 
 import (
 	"fmt"
+	"net/http"
+	"time"
 
 	configv1alpha1 "github.com/ai-dynamo/dynamo/deploy/operator/api/config/v1alpha1"
 	lpxcontroller "github.com/ai-dynamo/dynamo/deploy/operator/internal/controller/lpx"
@@ -183,8 +185,9 @@ func SetupDynamoGraphDeploymentRunV1beta2(mgr ctrl.Manager, opts DynamoGraphDepl
 		return fmt.Errorf("unable to create DynamoGraphDeploymentRun v1beta2 trace claim controller: %w", err)
 	}
 	if err := (&DynamoGraphDeploymentCandidatePreflightReconciler{
-		Client:    mgr.GetClient(),
-		APIReader: mgr.GetAPIReader(),
+		Client:     mgr.GetClient(),
+		APIReader:  mgr.GetAPIReader(),
+		HTTPClient: &http.Client{Timeout: 10 * time.Second},
 	}).SetupWithManager(mgr); err != nil {
 		return fmt.Errorf("unable to create DynamoGraphDeploymentCandidate preflight controller: %w", err)
 	}
