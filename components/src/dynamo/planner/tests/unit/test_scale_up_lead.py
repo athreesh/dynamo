@@ -199,3 +199,32 @@ def test_partially_cancelled_startup_ends_when_its_pool_settles():
             )
         )
     assert state._scale_up_lead_s() == 100.0
+
+
+def test_restart_after_a_full_cancellation_is_timed_from_the_restart():
+    # S044: prefill 1 -> 2 at 100 is cancelled (the Planner decides 1); at 300
+    # it is back at 1 Ready while decode keeps the deployment scaling; it
+    # restarts at 700 and is Ready at 800.
+    from dynamo.planner.core.types import ScalingDecision
+
+    state = _state()
+
+    def observe(now, p_ready, p_pending):
+        state.observe_clock(now)
+        state.observe_worker_counts(
+            WorkerCounts(
+                ready_num_prefill=p_ready,
+                pending_num_prefill=p_pending,
+                prefill_scaling_in_progress=True,
+                ready_num_decode=1,
+                pending_num_decode=1,
+                decode_scaling_in_progress=True,
+            )
+        )
+
+    observe(100.0, 1, 1)
+    state._note_startup_cancellation(ScalingDecision(num_prefill=1, num_decode=None))
+    observe(300.0, 1, 0)
+    observe(700.0, 1, 1)
+    observe(800.0, 2, 0)
+    assert state._scale_up_lead_s() == 100.0

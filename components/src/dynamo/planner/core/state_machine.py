@@ -137,6 +137,8 @@ class PlannerScalingState(LoadScalingMixin, ThroughputScalingMixin):
         # Per pool: (start, Ready before, Ready count once the replicas last
         # seen pending are Ready, first time pending was gone with more Ready).
         self._startup_since: dict[str, tuple[float, int, int, Optional[float]]] = {}
+        # Pools whose pending replicas this Planner decided to cancel.
+        self._startup_cancelled: set[str] = set()
         self._observed_scale_up_s: float = 0.0
         self._pending_num_p = 0
         self._pending_num_d = 0
@@ -383,7 +385,18 @@ class PlannerScalingState(LoadScalingMixin, ThroughputScalingMixin):
             if decision.num_prefill is None and decision.num_decode is None:
                 decision = None
         self._after_load_decision(decision)
+        self._note_startup_cancellation(decision)
         return decision
+
+    def _note_startup_cancellation(self, decision: Optional[ScalingDecision]) -> None:
+        if decision is None:
+            return
+        for pool, target, ready, pending in (
+            ("prefill", decision.num_prefill, self._num_p_workers, self._pending_num_p),
+            ("decode", decision.num_decode, self._num_d_workers, self._pending_num_d),
+        ):
+            if pending and target is not None and target < ready + pending:
+                self._startup_cancelled.add(pool)
 
     def _reconcile_dropped_load_change(self) -> None:
         """Give the cooldown back to the pools of the last change when the
@@ -533,20 +546,23 @@ class PlannerScalingState(LoadScalingMixin, ThroughputScalingMixin):
         self._observe_throughput_interval(demand_rps, predicted_osl)
         mode = self._config.mode
         if mode == "agg":
-            return self._throughput_agg(
+            decision = self._throughput_agg(
                 demand_rps, predicted_isl, predicted_osl, predicted_kv_hit_rate
             )
-        if mode == "disagg":
-            return self._throughput_disagg(
+        elif mode == "disagg":
+            decision = self._throughput_disagg(
                 demand_rps, predicted_isl, predicted_osl, predicted_kv_hit_rate
             )
-        return self._throughput_single(
-            demand_rps,
-            predicted_isl,
-            predicted_osl,
-            mode,
-            predicted_kv_hit_rate,
-        )
+        else:
+            decision = self._throughput_single(
+                demand_rps,
+                predicted_isl,
+                predicted_osl,
+                mode,
+                predicted_kv_hit_rate,
+            )
+        self._note_startup_cancellation(decision)
+        return decision
 
     def diagnostics(self) -> TickDiagnostics:
         return self._build_diagnostics()
@@ -637,6 +653,8 @@ class PlannerScalingState(LoadScalingMixin, ThroughputScalingMixin):
             ready = ready or 0
             start = self._startup_since.get(pool)
             if pending:
+                if start is None:
+                    self._startup_cancelled.discard(pool)
                 since, ready_before = (now, ready) if start is None else start[:2]
                 self._startup_since[pool] = (since, ready_before, ready + pending, None)
                 continue
@@ -646,9 +664,13 @@ class PlannerScalingState(LoadScalingMixin, ThroughputScalingMixin):
             if ready > ready_before and end is None:
                 end = now
                 self._startup_since[pool] = (since, ready_before, target, end)
-            if ready < target and scaling:
+            # A cancellation this Planner decided ends the startup even while
+            # the peer keeps the deployment scaling (S044).
+            cancelled = end is None and pool in self._startup_cancelled
+            if ready < target and scaling and not cancelled:
                 continue
             del self._startup_since[pool]
+            self._startup_cancelled.discard(pool)
             if end is None:  # settled without new replicas: cancelled
                 continue
             end = now if ready >= target else end
