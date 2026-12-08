@@ -8,6 +8,9 @@ live retune. Each step says what to check before moving on.
 Tested against nightly operator `20261130-9f1f082` with Qwen3-32B, vLLM and H200 (simulation only,
 on CPU). The steps marked **unverified on GPUs** have not run on a cluster with GPUs.
 
+Agents: the step-by-step flow, human gates and known issues on GPUs are in the
+[`dgdr-workload-fit`](../../skills/dgdr-workload-fit/SKILL.md) skill; this file keeps the background and the search knobs.
+
 ## The loop
 
 ```

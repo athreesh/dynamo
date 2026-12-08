@@ -78,6 +78,7 @@ to it — edit only the canonical copy. Discovery through them needs a checkout 
 - `dynamo-interconnect-check` — validate NIXL/UCX/NCCL readiness for disaggregated serving
 - `troubleshoot-dynamo` — diagnose failed or unhealthy deployments
 - `profile-with-nsight-operator` — profile chosen components with Nsight Systems through Nsight Operator and verify every report arrived
+- `dgdr-workload-fit` — fit a model to a user's traffic with DGDR v1beta2: recipe baseline, preflight, deploy with a seeded Planner, re-fit from live traffic
 
 **Recipe optimization loop** — start from
 [`agent-docs/guides/optimization/optimize-loop.md`](agent-docs/guides/optimization/optimize-loop.md),
