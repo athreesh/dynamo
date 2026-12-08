@@ -317,6 +317,24 @@ def cmd_apply(a):
     proposed = valid_candidate(a.namespace, a.candidate)["spec"]
     if digest(proposed) != record["candidateDigest"]:
         sys.exit(f"dgdc/{a.candidate} changed since the diff; run diff again")
+    saved = a.approved + ".previous.json"  # written by recreate before it deletes
+    gone = not kubectl(
+        a.namespace, "get", "dgd", a.dgd, "--ignore-not-found", "-o", "name"
+    )
+    if a.recreate and gone and os.path.exists(saved):  # a definite create failure
+        with open(saved) as f:
+            return create(a, json.load(f), proposed, saved)
+    for spent, check in (
+        (saved + ".unresolved", "nothing was created"),
+        (saved + ".tmp", "the delete happened"),
+    ):  # an earlier run whose outcome is unknown
+        if gone and os.path.exists(spent):
+            sys.exit(
+                f"dgd/{a.dgd} is absent and an earlier apply ended with an unknown outcome; "
+                f"this approval does not create again. The old spec is in {spent}: roll back "
+                f"with kubectl create -f {spent}, or once you have confirmed {check}, "
+                f"rename it to {saved} and rerun apply --recreate"
+            )
     # One write: the tests fail it if the DGD was replaced or its spec changed since the
     # diff. A JSON patch, not a merge patch, so spec fields the Candidate leaves out go too.
     patch = [
@@ -340,11 +358,156 @@ def cmd_apply(a):
         capture_output=True,
         text=True,
     )
-    if result.returncode != 0:
+    if result.returncode != 0 and "topology is immutable" in result.stderr:
+        if not a.recreate:
+            sys.exit(
+                f"dgd/{a.dgd} cannot change its components in place; rerun with "
+                "--recreate to delete and re-create it (it stops serving meanwhile)"
+            )
+        return recreate(a, record, proposed)
+    elif result.returncode != 0:
         sys.exit(
             f"not applied: dgd/{a.dgd} changed since the diff or the patch failed; "
             f"run diff again ({result.stderr.strip()})"
         )
+    print(f"dgd/{a.dgd} now has the spec of dgdc/{a.candidate}")
+
+
+_REJECTED = ("Forbidden", "Invalid", "BadRequest")
+_OPERATOR_OWNED = {
+    "kubectl.kubernetes.io/last-applied-configuration",
+    "nvidia.com/current-worker-hash",
+    "nvidia.com/current-worker-hash-v2",
+    "nvidia.com/dynamo-operator-origin-version",
+    "nvidia.com/workload-provider",
+}
+
+
+def exists(a):
+    """True or False when the API answers, None when it does not."""
+    result = subprocess.run(
+        [
+            "kubectl",
+            "-n",
+            a.namespace,
+            "get",
+            "dgd",
+            a.dgd,
+            "--ignore-not-found",
+            "-o",
+            "name",
+        ],
+        capture_output=True,
+        text=True,
+    )
+    return bool(result.stdout.strip()) if result.returncode == 0 else None
+
+
+def recreate(a, record, proposed):
+    """Delete the DGD only as reviewed (uid and generation, fenced by a delete precondition
+    on uid and resourceVersion), wait until its Pods are gone, then create it again under its
+    name with the new spec. The old object is saved first, so a failed create can be resumed
+    (rerun apply --recreate) or rolled back (kubectl create -f <saved>)."""
+    path = f"/apis/nvidia.com/v1beta1/namespaces/{a.namespace}/dynamographdeployments/{a.dgd}"
+    saved = a.approved + ".previous.json"
+    for _ in range(5):
+        live = get(a.namespace, "dgd", a.dgd)
+        meta = live["metadata"]
+        if (meta["uid"], meta["generation"]) != (record["uid"], record["generation"]):
+            sys.exit(f"not applied: dgd/{a.dgd} changed since the diff; run diff again")
+        keep = {k: meta[k] for k in ("name", "namespace", "labels") if k in meta}
+        # Annotations carry user choices outside the spec (e.g. the Grove opt-out); the ones
+        # the operator stamps at creation or rollout belong to the old object.
+        notes = {
+            k: v
+            for k, v in (meta.get("annotations") or {}).items()
+            if k not in _OPERATOR_OWNED
+        }
+        if notes:
+            keep["annotations"] = notes
+        old = {"apiVersion": live["apiVersion"], "kind": live["kind"], "metadata": keep}
+        with open(
+            saved + ".tmp", "w"
+        ) as f:  # resumable only once the delete is accepted
+            json.dump({**old, "spec": live["spec"]}, f, indent=1)
+        pre = {"uid": meta["uid"], "resourceVersion": meta["resourceVersion"]}
+        # Foreground: the DGD stays until the objects it owns (down to the Pods) are gone.
+        options = {"kind": "DeleteOptions", "apiVersion": "v1", "preconditions": pre}
+        options["propagationPolicy"] = "Foreground"
+        result = subprocess.run(
+            ["kubectl", "delete", "--raw", path, "-f", "-"],
+            input=json.dumps(options),
+            capture_output=True,
+            text=True,
+        )
+        if result.returncode == 0:
+            os.replace(saved + ".tmp", saved)
+            break
+        # A definite answer (refused, already gone, precondition failed) deleted nothing
+        # under this approval: no backup may remain to resume or promote.
+        definite = _REJECTED + ("NotFound", "Conflict")
+        if any(f"Error from server ({r})" in result.stderr for r in definite):
+            os.remove(saved + ".tmp")
+            if "Error from server (Conflict)" in result.stderr:
+                continue  # the status changed since the read: re-read and re-check
+            sys.exit(f"not applied: delete refused ({result.stderr.strip()})")
+        # No definite answer: the delete may have happened.
+        found = exists(a)
+        state = {True: "still exists", False: "is now absent"}.get(
+            found, "is in an unknown state"
+        )
+        sys.exit(
+            f"delete reported an error ({result.stderr.strip()}); dgd/{a.dgd} {state}."
+            f" Its last spec is in {saved}.tmp. If you confirm the delete happened, "
+            f"rename it to {saved} and rerun apply --recreate, or roll back with "
+            f"kubectl create -f {saved}.tmp"
+        )
+    else:
+        sys.exit(f"not applied: dgd/{a.dgd} kept changing; run diff again")
+    create(a, old, proposed, saved)
+
+
+def create(a, old, proposed, saved):
+    # The old Pods must release their GPUs and the trace claim before the new ones start.
+    kubectl(a.namespace, "wait", "--for=delete", f"dgd/{a.dgd}", "--timeout=10m")
+    label = f"nvidia.com/dynamo-graph-deployment-name={a.dgd}"
+    for _ in range(120):  # re-list: a Pod an old controller starts late is seen too
+        if not kubectl(a.namespace, "get", "pod", "-l", label, "-o", "name"):
+            break
+        time.sleep(5)
+    else:
+        sys.exit(
+            f"dgd/{a.dgd}'s Pods are still there after 10 min; rerun apply --recreate"
+        )
+    new = json.dumps({**old, "spec": proposed})
+    # Spent before the create is sent: an interrupt or crash after it may commit leaves
+    # nothing resumable. Restored below only after a definite rejection.
+    unresolved = saved + ".unresolved"
+    os.replace(saved, unresolved)
+    result = subprocess.run(
+        ["kubectl", "-n", a.namespace, "create", "-f", "-"],
+        input=new,
+        capture_output=True,
+        text=True,
+    )
+    # Only reasons that mean the API refused the object; Timeout, InternalError and
+    # ServiceUnavailable can still commit.
+    rejected = any(f"Error from server ({r})" in result.stderr for r in _REJECTED)
+    if result.returncode != 0 and not (rejected and exists(a) is False):
+        # A transport error or timeout may still commit, and a visible or unreadable DGD
+        # may be this create: never resumable again from this record.
+        sys.exit(
+            f"create reported an error ({result.stderr.strip()}); dgd/{a.dgd} may exist or "
+            f"still be created, so this approval is spent; check it by hand. The old spec is in {unresolved}"
+        )
+    if result.returncode != 0:
+        os.replace(unresolved, saved)
+        sys.exit(
+            f"dgd/{a.dgd} was deleted but the new one was not created "
+            f"({result.stderr.strip()}). Rerun apply --recreate to retry, or roll back "
+            f"with kubectl create -f {saved}"
+        )
+    os.replace(unresolved, a.approved + ".applied")  # done: cannot resume again
     print(f"dgd/{a.dgd} now has the spec of dgdc/{a.candidate}")
 
 
@@ -387,6 +550,9 @@ def main(argv=None):
     ap.add_argument("dgd")
     ap.add_argument("candidate")
     ap.add_argument("--approved", required=True, help="diff's record, once approved")
+    ap.add_argument(
+        "--recreate", action="store_true", help="allow delete + create (an outage)"
+    )
     a = p.parse_args(argv)
     globals()["cmd_" + a.cmd](a)
 
