@@ -181,25 +181,31 @@ func loneDecodeAsAggregated(out []recipeWorker) []recipeWorker {
 }
 
 // decodeOnly reports whether a worker runs vLLM's decode-only mode: --disaggregation-mode
-// decode, or DYN_VLLM_DISAGGREGATION_MODE=decode (or set from a source not visible here).
-// A command that cannot be read counts as decode-only; settings() reports its error.
+// decode, or, without that flag, DYN_VLLM_DISAGGREGATION_MODE=decode (or set from a source not
+// visible here). The flag wins, as in the vLLM worker's parser. A command that cannot be read
+// counts as decode-only; settings() reports its error.
 func decodeOnly(container map[string]any) bool {
-	if list, ok := container["env"].([]any); ok {
-		for _, e := range list {
-			entry, _ := e.(map[string]any)
-			if entry["name"] == "DYN_VLLM_DISAGGREGATION_MODE" {
-				if value, ok := entry["value"].(string); !ok || value == "decode" {
-					return true
-				}
-			}
-		}
-	}
 	args, err := commandLine(container)
 	if err != nil {
 		return true
 	}
 	flags, err := vllmFlags(args)
-	return err != nil || flags["--disaggregation-mode"] == "decode"
+	if err != nil {
+		return true
+	}
+	if mode, ok := flags["--disaggregation-mode"]; ok {
+		return mode == "decode"
+	}
+	if list, ok := container["env"].([]any); ok {
+		for _, e := range list {
+			entry, _ := e.(map[string]any)
+			if entry["name"] == "DYN_VLLM_DISAGGREGATION_MODE" {
+				value, ok := entry["value"].(string)
+				return !ok || value == "decode"
+			}
+		}
+	}
+	return false
 }
 
 type workerSettings struct {

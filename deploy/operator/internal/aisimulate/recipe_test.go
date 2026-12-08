@@ -162,6 +162,10 @@ func TestParseRecipeDecodeOnlyIsNotAggregated(t *testing.T) {
 	if _, err := ParseRecipe(decode(nil, []any{map[string]any{"name": "DYN_VLLM_DISAGGREGATION_MODE", "value": "agg"}})); err != nil {
 		t.Fatalf("an aggregated-mode lone decode worker: %v", err)
 	}
+	envDecode := []any{map[string]any{"name": "DYN_VLLM_DISAGGREGATION_MODE", "value": "decode"}}
+	if _, err := ParseRecipe(decode([]any{"--disaggregation-mode", "agg"}, envDecode)); err != nil {
+		t.Fatalf("the agg flag must win over the decode env: %v", err)
+	}
 	services := map[string]any{"spec": map[string]any{"services": map[string]any{"D": map[string]any{"subComponentType": "decode",
 		"extraPodSpec": map[string]any{"mainContainer": map[string]any{"command": []any{"python3", "-m", "dynamo.vllm"}, "args": []any{"--model", "m"}}}}}}}
 	if _, err := ParseRecipe(services); err != nil {
