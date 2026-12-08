@@ -175,3 +175,27 @@ def test_unverified_tick_after_one_of_two_replicas_does_not_split_the_sample():
             )
         )
     assert state._scale_up_lead_s() == 600.0
+
+
+def test_partially_cancelled_startup_ends_when_its_pool_settles():
+    # S043: prefill 1 -> 3 at 100; one replica Ready at 200 while the other
+    # is cancelled; decode keeps the deployment scaling until 1000.
+    state = _state()
+    for now, p_ready, p_pending, d_pending in (
+        (100.0, 1, 2, 1),
+        (200.0, 2, 0, 1),
+        (1000.0, 2, 0, 0),
+    ):
+        state.observe_clock(now)
+        scaling = bool(p_pending or d_pending)
+        state.observe_worker_counts(
+            WorkerCounts(
+                ready_num_prefill=p_ready,
+                pending_num_prefill=p_pending,
+                prefill_scaling_in_progress=scaling,
+                ready_num_decode=1,
+                pending_num_decode=d_pending,
+                decode_scaling_in_progress=scaling,
+            )
+        )
+    assert state._scale_up_lead_s() == 100.0
