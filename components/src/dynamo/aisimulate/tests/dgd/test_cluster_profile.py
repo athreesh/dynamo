@@ -145,6 +145,7 @@ def test_frontend_gets_only_the_all_section() -> None:
 
 # Request-trace recording as the aws-dev-02 profile sets it.
 _TRACES = {
+    "annotations": {"nvidia.com/deployment-strategy": "Recreate"},
     "env": [
         {
             "name": "DYN_POD_NAME",
@@ -176,7 +177,10 @@ def test_frontend_section_reaches_only_frontends() -> None:
         "DYN_REQUEST_TRACE_FILE_PATH",
     ]
     assert {"name": "trace", "mountPath": "/trace"} in frontend["volumeMounts"]
+    strategy = {"nvidia.com/deployment-strategy": "Recreate"}
+    assert components["Frontend"]["podTemplate"]["metadata"]["annotations"] == strategy
     for worker in ("prefill", "decode"):
+        assert "metadata" not in components[worker]["podTemplate"]
         main = _main(components[worker])
         assert not any(e["name"].startswith("DYN_REQUEST_TRACE") for e in main["env"])
         assert all(m["name"] != "trace" for m in main["volumeMounts"])
@@ -282,3 +286,9 @@ def test_profile_lead_time_reaches_the_planner_unless_the_request_sets_it(
 def test_bad_planner_section_is_rejected(planner) -> None:
     with pytest.raises(ClusterProfileError, match="planner"):
         validate_cluster_profile({"planner": planner})
+
+
+@pytest.mark.parametrize("annotations", [["x"], {"a": 1}])
+def test_bad_annotations_are_rejected(annotations) -> None:
+    with pytest.raises(ClusterProfileError, match="annotations"):
+        validate_cluster_profile({"frontend": {"annotations": annotations}})

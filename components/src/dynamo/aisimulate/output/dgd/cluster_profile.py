@@ -44,6 +44,7 @@ _POD_FIELDS = frozenset(
         "resources",
         "resourcesPerGpu",
         "securityContext",
+        "annotations",
     }
 )
 _GPU_RESOURCE = "nvidia.com/gpu"
@@ -72,6 +73,13 @@ def validate_cluster_profile(profile: Any) -> dict[str, Any]:
         if unknown:
             raise ClusterProfileError(
                 f"unknown cluster profile {section} fields: {sorted(unknown)}"
+            )
+        annotations = patch.get("annotations", {})
+        if not isinstance(annotations, dict) or not all(
+            isinstance(v, str) for v in annotations.values()
+        ):
+            raise ClusterProfileError(
+                f"cluster profile {section}.annotations must map names to strings"
             )
         for key in ("env", "volumes", "volumeMounts", "tolerations"):
             if not isinstance(patch.get(key, []), list):
@@ -165,6 +173,11 @@ def _per_gpu_resources(container: dict, per_gpu: dict) -> dict:
 
 def _apply_pod_patch(component: dict, container: dict, patch: dict) -> None:
     pod_spec = component.setdefault("podTemplate", {}).setdefault("spec", {})
+    if patch.get("annotations"):
+        metadata = component["podTemplate"].setdefault("metadata", {})
+        metadata["annotations"] = _fill(
+            metadata.get("annotations") or {}, patch["annotations"]
+        )
     if patch.get("env"):
         container["env"] = _add_named(container.get("env"), patch["env"], "name")
     if patch.get("volumeMounts"):
