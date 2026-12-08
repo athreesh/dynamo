@@ -144,7 +144,7 @@ func recipeWorkers(spec map[string]any) ([]recipeWorker, error) {
 				return nil, err
 			}
 		}
-		return out, nil
+		return loneDecodeAsAggregated(out), nil
 	}
 	components, ok := spec["components"].([]any)
 	if !ok {
@@ -167,18 +167,33 @@ func recipeWorkers(spec map[string]any) ([]recipeWorker, error) {
 			return nil, err
 		}
 	}
-	// A lone decode worker that does not run vLLM's decode-only mode serves whole requests:
-	// the DGDs DGDR generates for aggregated Candidates type their worker decode, and a
-	// running one is a re-fit baseline.
+	return loneDecodeAsAggregated(out), nil
+}
+
+// loneDecodeAsAggregated: a lone decode worker that does not run vLLM's decode-only mode
+// serves whole requests. The DGDs DGDR generates for aggregated Candidates type their worker
+// decode, and a running one is a re-fit baseline.
+func loneDecodeAsAggregated(out []recipeWorker) []recipeWorker {
 	if len(out) == 1 && out[0].role == "decode" && !decodeOnly(out[0].container) {
 		out[0].role = "aggregated"
 	}
-	return out, nil
+	return out
 }
 
-// decodeOnly reports whether a worker's vLLM command sets --disaggregation-mode decode.
+// decodeOnly reports whether a worker runs vLLM's decode-only mode: --disaggregation-mode
+// decode, or DYN_VLLM_DISAGGREGATION_MODE=decode (or set from a source not visible here).
 // A command that cannot be read counts as decode-only; settings() reports its error.
 func decodeOnly(container map[string]any) bool {
+	if list, ok := container["env"].([]any); ok {
+		for _, e := range list {
+			entry, _ := e.(map[string]any)
+			if entry["name"] == "DYN_VLLM_DISAGGREGATION_MODE" {
+				if value, ok := entry["value"].(string); !ok || value == "decode" {
+					return true
+				}
+			}
+		}
+	}
 	args, err := commandLine(container)
 	if err != nil {
 		return true

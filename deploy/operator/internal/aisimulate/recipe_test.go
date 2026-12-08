@@ -134,6 +134,41 @@ func TestParseRecipeLoneDecodeIsAggregated(t *testing.T) {
 	}
 }
 
+func TestParseRecipeDecodeOnlyIsNotAggregated(t *testing.T) {
+	decode := func(args []any, env []any) map[string]any {
+		return map[string]any{"spec": map[string]any{"components": []any{
+			map[string]any{"name": "Frontend", "type": "frontend"},
+			map[string]any{"name": "worker", "type": "decode", "podTemplate": map[string]any{"spec": map[string]any{
+				"containers": []any{map[string]any{"name": "main", "command": []any{"python3", "-m", "dynamo.vllm"},
+					"args": append([]any{"--model", "m"}, args...), "env": env}},
+			}}},
+		}}}
+	}
+	for name, dgd := range map[string]map[string]any{
+		"flag":     decode([]any{"--disaggregation-mode", "decode"}, nil),
+		"flag =":   decode([]any{"--disaggregation-mode=decode"}, nil),
+		"env":      decode(nil, []any{map[string]any{"name": "DYN_VLLM_DISAGGREGATION_MODE", "value": "decode"}}),
+		"env from": decode(nil, []any{map[string]any{"name": "DYN_VLLM_DISAGGREGATION_MODE", "valueFrom": map[string]any{}}}),
+		"services": {"spec": map[string]any{"services": map[string]any{"D": map[string]any{"subComponentType": "decode",
+			"extraPodSpec": map[string]any{"mainContainer": map[string]any{"command": []any{"python3", "-m", "dynamo.vllm"},
+				"args": []any{"--disaggregation-mode", "decode"}}}}}}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if _, err := ParseRecipe(dgd); err == nil || !strings.Contains(err.Error(), "either one aggregated") {
+				t.Fatalf("error = %v, want a rejected decode-only recipe", err)
+			}
+		})
+	}
+	if _, err := ParseRecipe(decode(nil, []any{map[string]any{"name": "DYN_VLLM_DISAGGREGATION_MODE", "value": "agg"}})); err != nil {
+		t.Fatalf("an aggregated-mode lone decode worker: %v", err)
+	}
+	services := map[string]any{"spec": map[string]any{"services": map[string]any{"D": map[string]any{"subComponentType": "decode",
+		"extraPodSpec": map[string]any{"mainContainer": map[string]any{"command": []any{"python3", "-m", "dynamo.vllm"}, "args": []any{"--model", "m"}}}}}}}
+	if _, err := ParseRecipe(services); err != nil {
+		t.Fatalf("a v1alpha1 lone decode worker: %v", err)
+	}
+}
+
 func TestParseRecipeRejects(t *testing.T) {
 	worker := func(script string) map[string]any {
 		return map[string]any{"spec": map[string]any{"services": map[string]any{"W": map[string]any{
@@ -164,7 +199,6 @@ func TestParseRecipeRejects(t *testing.T) {
 		"unterminated":  {worker(`python3 -m dynamo.vllm --model "x`), "unterminated"},
 		"no workers":    {map[string]any{"spec": map[string]any{"services": map[string]any{}}}, "no prefill"},
 		"no spec shape": {map[string]any{"spec": map[string]any{}}, "neither services"},
-		"decode only":   {map[string]any{"spec": map[string]any{"services": map[string]any{"D": map[string]any{"subComponentType": "decode", "extraPodSpec": map[string]any{"mainContainer": map[string]any{"command": []any{"python3", "-m", "dynamo.vllm"}, "args": []any{"--disaggregation-mode", "decode"}}}}}}}, "either one aggregated"},
 		"prefill only":  {map[string]any{"spec": map[string]any{"services": map[string]any{"P": map[string]any{"subComponentType": "prefill", "extraPodSpec": map[string]any{"mainContainer": map[string]any{"command": []any{"python3", "-m", "dynamo.vllm"}}}}}}}, "either one aggregated"},
 		"hf not json":   {worker(`python3 -m dynamo.vllm --hf-overrides '{bad'`), "not a JSON object"},
 		"rope differs":  {disagg(`{"rope_scaling":{"rope_type":"yarn","factor":4}}`, `{"rope_scaling":{"rope_type":"yarn","factor":2}}`), "disagree on the RoPE"},
