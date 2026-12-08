@@ -58,7 +58,7 @@ func validateArgumentCheckImages(images []string, fldPath *field.Path) field.Err
 	for i, image := range images {
 		tagged, digest, ok := strings.Cut(image, "@sha256:")
 		if !ok || len(digest) != 64 || !strings.Contains(tagged[strings.LastIndex(tagged, "/")+1:], ":") {
-			errs = append(errs, field.Invalid(fldPath.Index(i), image, "must be repository:tag@sha256:<64 hex digits>"))
+			errs = append(errs, field.Invalid(fldPath.Index(i), field.OmitValueType{}, "must be repository:tag@sha256:<64 hex digits>"))
 		}
 	}
 	return errs

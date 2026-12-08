@@ -260,3 +260,21 @@ func TestDGDCPreflightCountsFreeGPUsFromPodsOrReport(t *testing.T) {
 		t.Fatalf("availability %q; want a stale report refused", availability)
 	}
 }
+
+// Greedy placement depends on node order; a miss without a proven shortage stays Unknown.
+func TestDGDCPreflightGreedyMissIsNotAShortage(t *testing.T) {
+	tolerant := dgdcGPUPods{component: "a", count: 1, gpus: 4, tolerations: []corev1.Toleration{{Key: "t", Operator: corev1.TolerationOpExists}}}
+	plain := dgdcGPUPods{component: "b", count: 1, gpus: 4}
+	free := dgdcGPUNode{Name: "free", Allocatable: 4, Free: 4}
+	tainted := dgdcGPUNode{Name: "tainted", Allocatable: 4, Free: 4, Taints: []corev1.Taint{{Key: "t", Effect: corev1.TaintEffectNoSchedule}}}
+	for _, nodes := range [][]dgdcGPUNode{{free, tainted}, {tainted, free}} {
+		unplaced, proven := unplacedGPUPods([]dgdcGPUPods{tolerant, plain}, nodes)
+		if proven {
+			t.Fatalf("nodes %s,%s: %q reported as a proven shortage", nodes[0].Name, nodes[1].Name, unplaced)
+		}
+	}
+	// Two untolerating pods and one untainted node: a real shortage.
+	if unplaced, proven := unplacedGPUPods([]dgdcGPUPods{{component: "b", count: 2, gpus: 4}}, []dgdcGPUNode{free, tainted}); !proven {
+		t.Fatalf("%q: want a proven shortage", unplaced)
+	}
+}

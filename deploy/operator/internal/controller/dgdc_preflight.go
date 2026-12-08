@@ -277,9 +277,14 @@ func dgdcPreflight(spec map[string]any, annotations map[string]string, facts dgd
 	case len(affinityWorkers) > 0:
 		unchecked = append(unchecked, "current GPU availability (node affinity of "+strings.Join(affinityWorkers, ", ")+" is not evaluated)")
 	default:
-		if unplaced := unplacedGPUPods(gpuPods, facts.gpuNodes); unplaced != "" {
-			problems = append(problems, dgdcPreflightProblem{dgdcPreflightReasonGPUsBusy, unplaced +
+		switch unplaced, proven := unplacedGPUPods(gpuPods, facts.gpuNodes); {
+		case unplaced == "":
+		case proven:
+			problems = append(problems, dgdcPreflightProblem{dgdcPreflightReasonGPUsBusy, "no free GPUs now for " + unplaced +
 				"; wait for GPUs to free up, or reduce replicas or GPUs per worker"})
+		default:
+			unchecked = append(unchecked, "current GPU availability (greedy placement found no fit for "+
+				unplaced+", but no shortage is proven)")
 		}
 	}
 	if clamp := annotations[dgdcContextClampAnnotation]; clamp != "" {
@@ -305,9 +310,10 @@ func dgdcPreflight(spec map[string]any, annotations map[string]string, facts dgd
 }
 
 // unplacedGPUPods places every GPU pod, largest first, on the first eligible node with enough
-// free GPUs, and describes the pods that do not fit ("" when all do). nodeSelector, taints and
-// cordons are evaluated; callers leave pods with node affinity unchecked.
-func unplacedGPUPods(pods []dgdcGPUPods, nodes []dgdcGPUNode) string {
+// free GPUs, and describes the pods that do not fit ("" when all do). Greedy placement can miss
+// a fit, so proven is true only when shortageProven shows no placement exists. nodeSelector, taints and cordons are evaluated; callers leave pods with node
+// affinity unchecked.
+func unplacedGPUPods(pods []dgdcGPUPods, nodes []dgdcGPUNode) (string, bool) {
 	free := make([]int64, len(nodes))
 	var total int64
 	for i, node := range nodes {
@@ -336,10 +342,58 @@ func unplacedGPUPods(pods []dgdcGPUPods, nodes []dgdcGPUNode) string {
 		}
 	}
 	if len(unplaced) == 0 {
-		return ""
+		return "", false
 	}
-	return fmt.Sprintf("no free GPUs now for %s; %d GPUs are free across %d GPU nodes",
-		strings.Join(unplaced, ", "), total, len(nodes))
+	return fmt.Sprintf("%s; %d GPUs are free across %d GPU nodes",
+		strings.Join(unplaced, ", "), total, len(nodes)), shortageProven(pods, nodes)
+}
+
+// shortageProven checks necessary conditions for any placement: for every set of components
+// (all sets up to 10 components, else each alone), their pods must fit, by GPU total and by pod
+// count, into the free GPUs of the nodes at least one of them may use.
+func shortageProven(pods []dgdcGPUPods, nodes []dgdcGPUNode) bool {
+	eligible := make([][]bool, len(pods))
+	for p, pod := range pods {
+		eligible[p] = make([]bool, len(nodes))
+		for n, node := range nodes {
+			eligible[p][n] = labelsMatch(node.Labels, pod.nodeSelector) && tolerates(node, pod.tolerations)
+		}
+	}
+	var sets []uint
+	if len(pods) <= 10 {
+		for set := uint(1); set < 1<<len(pods); set++ {
+			sets = append(sets, set)
+		}
+	} else {
+		for p := range pods {
+			sets = append(sets, 1<<p)
+		}
+	}
+	for _, set := range sets {
+		var gpus, count, minGPUs, freeGPUs, slots int64
+		for p, pod := range pods {
+			if set&(1<<p) != 0 {
+				gpus += pod.count * pod.gpus
+				count += pod.count
+				if minGPUs == 0 || pod.gpus < minGPUs {
+					minGPUs = pod.gpus
+				}
+			}
+		}
+		for n, node := range nodes {
+			for p := range pods {
+				if set&(1<<p) != 0 && eligible[p][n] {
+					freeGPUs += node.Free
+					slots += node.Free / minGPUs
+					break
+				}
+			}
+		}
+		if gpus > freeGPUs || count > slots {
+			return true
+		}
+	}
+	return false
 }
 
 // tolerates reports whether pods with these tolerations may be scheduled on the node; a

@@ -434,10 +434,13 @@ func TestValidateOperatorConfiguration_PreflightImageRegistries(t *testing.T) {
 func TestValidateOperatorConfiguration_ArgumentCheckImagesArePinned(t *testing.T) {
 	digest := strings.Repeat("a", 64)
 	cfg := validConfig()
-	cfg.Security.PreflightArgumentCheckImages = []string{"nvcr.io/vllm:1@sha256:" + digest, "nvcr.io/vllm:1", "nvcr.io/vllm@sha256:" + digest}
+	cfg.Security.PreflightArgumentCheckImages = []string{"nvcr.io/vllm:1@sha256:" + digest, "https://user:s3cret@nvcr.io/vllm:1", "nvcr.io/vllm@sha256:" + digest}
 	errs := ValidateOperatorConfiguration(cfg)
 	if len(errs) != 2 || errs[0].Field != "security.preflightArgumentCheckImages[1]" || errs[1].Field != "security.preflightArgumentCheckImages[2]" {
 		t.Fatalf("errors = %v; want the unpinned and untagged entries rejected", errs)
+	}
+	if text := errs.ToAggregate().Error(); strings.Contains(text, "s3cret") || !strings.Contains(text, "repository:tag@sha256") {
+		t.Fatalf("error %q must omit the value and give the format", text)
 	}
 }
 
