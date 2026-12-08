@@ -23,8 +23,21 @@ controlPlane:
 sync:
   toHost:
     # One static PV (model-cache.yaml) points at the host's shared FSx model cache; the chart adds
-    # the ClusterRole needed to sync it. Nothing else cluster-scoped is synced.
+    # the ClusterRole needed to sync it.
     persistentVolumes:
       enabled: true
+  fromHost:
+    # Real host nodes (all of them, so the vcluster sees every GPU node's allocatable and labels);
+    # the chart grants the syncer read on host nodes and pods. Image lists are cleared.
+    nodes:
+      enabled: true
+      clearImageStatus: true
+      selector: {all: true}
+    # Free GPUs per node from the host reporter (gpu-availability.yaml) for Candidate preflight.
+    configMaps:
+      enabled: true
+      mappings:
+        byName:
+          "amaddipoti-dgdr-tryout/dgdr-gpu-availability": "dynamo-system/dgdr-gpu-availability"
 telemetry:
   enabled: false

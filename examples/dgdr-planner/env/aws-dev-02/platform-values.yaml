@@ -13,6 +13,8 @@ dynamo-operator:
   # Candidate preflight checks image pullability only against these registries.
   candidatePreflight:
     imageRegistries: [nvcr.io, ghcr.io]
+    # Free GPUs from the host reporter: the operator here cannot see other tenants' pods.
+    gpuAvailabilityConfigMap: dynamo-system/dgdr-gpu-availability
 global:
   etcd: {install: false}
   nats: {install: false}

@@ -23,6 +23,12 @@ if [ -n "$installed" ] && [ "$installed" != "$VCLUSTER_CHART" ]; then
 fi
 helm upgrade --install dgdr-aws loft/vcluster --version "${VCLUSTER_CHART#vcluster-}" -n "$NS" --kube-context "$CONTEXT" \
   -f "$HERE/vcluster-values.yaml" --wait --timeout 10m
+# Host-side free-GPU reporter (gpu-availability.yaml), synced into the vcluster for preflight.
+REPORTER_IMAGE=${TAG:+$REG/dynamo-planner:$TAG}; REPORTER_IMAGE=${REPORTER_IMAGE:-$NIGHTLY_PLANNER}
+kubectl --context "$CONTEXT" -n "$NS" create configmap dgdr-gpu-availability-script \
+  --from-file="$HERE/gpu-availability.py" --dry-run=client -o yaml | kubectl --context "$CONTEXT" -n "$NS" apply -f -
+sed -e "s|__NS__|$NS|g" -e "s|__IMAGE__|$REPORTER_IMAGE|" "$HERE/gpu-availability.yaml" | kubectl --context "$CONTEXT" -n "$NS" apply -f -
+kubectl --context "$CONTEXT" -n "$NS" rollout restart deploy/dgdr-gpu-availability >/dev/null
 
 # Reach the vcluster API through a restarting port-forward (tmux session vcaws).
 tmux has-session -t vcaws 2>/dev/null || tmux new-session -d -s vcaws -e "KUBECONFIG=$HOST_KUBECONFIG" \

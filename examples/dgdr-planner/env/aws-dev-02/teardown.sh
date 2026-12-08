@@ -9,8 +9,10 @@ KUBECONFIG=$VCKUBE kubectl delete dgdr,dgd --all -A --wait=true --timeout=5m 2>/
 KUBECONFIG=$VCKUBE kubectl -n dgdr delete pvc model-cache --wait=true --timeout=2m 2>/dev/null
 KUBECONFIG=$VCKUBE kubectl delete pv dgdr-aws-model-cache --wait=true --timeout=2m 2>/dev/null
 helm uninstall dgdr-aws -n "$NS" --kube-context "$CONTEXT" --wait
+sed -e "s|__NS__|$NS|g" "$(dirname "$0")/gpu-availability.yaml" | kubectl --context "$CONTEXT" -n "$NS" delete --ignore-not-found -f -
+kubectl --context "$CONTEXT" -n "$NS" delete --ignore-not-found configmap dgdr-gpu-availability dgdr-gpu-availability-script
 tmux kill-session -t vcaws 2>/dev/null
 # Synced static PVs on the host are Retain: remove the host PV object (FSx data untouched).
 kubectl --context "$CONTEXT" get pv -o name | grep 'vcluster-dgdr-aws-model-cache' | xargs -r kubectl --context "$CONTEXT" delete
-kubectl --context "$CONTEXT" get clusterrole,clusterrolebinding -o name | grep 'vc-dgdr-aws-v-' || echo "vcluster cluster RBAC removed"
+kubectl --context "$CONTEXT" get clusterrole,clusterrolebinding -o name | grep -e 'vc-dgdr-aws-v-' -e "dgdr-gpu-availability-$NS" || echo "vcluster cluster RBAC removed"
 rm -f "$VCKUBE"   # no key inside, but nothing to keep after the vcluster is gone

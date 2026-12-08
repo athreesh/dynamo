@@ -1,0 +1,52 @@
+# Host-side free-GPU reporter for Candidate preflight (see gpu-availability.py). install.sh
+# applies this with the image and namespace filled in. Read-only on nodes and pods cluster-wide;
+# writes only ConfigMaps in this namespace.
+apiVersion: v1
+kind: ServiceAccount
+metadata: {name: dgdr-gpu-availability}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata: {name: dgdr-gpu-availability-__NS__}
+rules:
+- {apiGroups: [""], resources: [nodes, pods], verbs: [get, list]}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata: {name: dgdr-gpu-availability-__NS__}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: dgdr-gpu-availability-__NS__}
+subjects: [{kind: ServiceAccount, name: dgdr-gpu-availability, namespace: __NS__}]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata: {name: dgdr-gpu-availability}
+rules:
+- {apiGroups: [""], resources: [configmaps], verbs: [create]}
+- {apiGroups: [""], resources: [configmaps], resourceNames: [dgdr-gpu-availability], verbs: [get, update]}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata: {name: dgdr-gpu-availability}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: dgdr-gpu-availability}
+subjects: [{kind: ServiceAccount, name: dgdr-gpu-availability}]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: dgdr-gpu-availability}
+spec:
+  replicas: 1
+  selector: {matchLabels: {app: dgdr-gpu-availability}}
+  template:
+    metadata: {labels: {app: dgdr-gpu-availability}}
+    spec:
+      serviceAccountName: dgdr-gpu-availability
+      containers:
+      - name: reporter
+        image: __IMAGE__
+        command: [python3, /app/gpu-availability.py]
+        env: [{name: NAMESPACE, valueFrom: {fieldRef: {fieldPath: metadata.namespace}}}]
+        resources:
+          requests: {cpu: 50m, memory: 128Mi, ephemeral-storage: 100Mi}
+          limits: {cpu: 500m, memory: 512Mi, ephemeral-storage: 1Gi}
+        volumeMounts: [{name: app, mountPath: /app}]
+      volumes: [{name: app, configMap: {name: dgdr-gpu-availability-script}}]
