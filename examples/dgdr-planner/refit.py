@@ -26,6 +26,7 @@ import difflib
 import hashlib
 import json
 import os
+import shlex
 import subprocess
 import sys
 import time
@@ -62,6 +63,13 @@ print(name, os.path.getsize("/out/" + name), "bytes")
 
 # kubectl with the approved context (--context); every call goes through it.
 KUBECTL = ["kubectl"]
+
+
+def rollback_cmd(a, path):
+    """The create that restores PATH, on the same context and namespace as this run."""
+    cmd = shlex.join([*KUBECTL, "-n", a.namespace, "create", "-f", path])
+    kc = os.environ.get("KUBECONFIG")
+    return f"KUBECONFIG={shlex.quote(kc)} {cmd}" if kc else cmd
 
 
 def kubectl(ns, *args, input=None):
@@ -336,7 +344,7 @@ def cmd_apply(a):
             sys.exit(
                 f"dgd/{a.dgd} is absent and an earlier apply ended with an unknown outcome; "
                 f"this approval does not create again. The old spec is in {spent}: roll back "
-                f"with kubectl create -f {spent}, or once you have confirmed {check}, "
+                f"with {rollback_cmd(a, spent)}, or once you have confirmed {check}, "
                 f"rename it to {saved} and rerun apply --recreate"
             )
     # One write: the tests fail it if the DGD was replaced or its spec changed since the
@@ -464,7 +472,7 @@ def recreate(a, record, proposed):
             f"delete reported an error ({result.stderr.strip()}); dgd/{a.dgd} {state}."
             f" Its last spec is in {saved}.tmp. If you confirm the delete happened, "
             f"rename it to {saved} and rerun apply --recreate, or roll back with "
-            f"kubectl create -f {saved}.tmp"
+            f"{rollback_cmd(a, saved + '.tmp')}"
         )
     else:
         sys.exit(f"not applied: dgd/{a.dgd} kept changing; run diff again")
@@ -509,7 +517,7 @@ def create(a, old, proposed, saved):
         sys.exit(
             f"dgd/{a.dgd} was deleted but the new one was not created "
             f"({result.stderr.strip()}). Rerun apply --recreate to retry, or roll back "
-            f"with kubectl create -f {saved}"
+            f"with {rollback_cmd(a, saved)}"
         )
     os.replace(unresolved, a.approved + ".applied")  # done: cannot resume again
     print(f"dgd/{a.dgd} now has the spec of dgdc/{a.candidate}")
@@ -561,8 +569,14 @@ def main(argv=None):
         "--recreate", action="store_true", help="allow delete + create (an outage)"
     )
     a = p.parse_args(argv)
-    if a.context:
-        KUBECTL[1:] = ["--context", a.context]
+    if not a.context:  # pin the current one, so every call and rollback names it
+        a.context = subprocess.run(
+            ["kubectl", "config", "current-context"],
+            capture_output=True,
+            text=True,
+            check=True,
+        ).stdout.strip()
+    KUBECTL[1:] = ["--context", a.context]
     globals()["cmd_" + a.cmd](a)
 
 
