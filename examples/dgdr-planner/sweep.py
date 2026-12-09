@@ -223,6 +223,8 @@ def candidate_summary(c):
 TRANSIENT = re.compile(
     r"connection to the server .* was refused|failed to download openapi|connection refused|i/o timeout"
     r"|no matches for kind"  # a discovery cache from before the API server was reachable
+    r"|: (unexpected )?EOF\b|read tcp |write tcp "  # a dropped port-forward mid-request
+    r"|AlreadyExists"  # the delete before this create was lost the same way
 )
 
 
