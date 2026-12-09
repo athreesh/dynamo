@@ -4,7 +4,6 @@
 #   model_check.sh request OUT MODEL SEARCH.yaml TRACE_SUBPATH [RECIPE [ROPE_THETA]]
 #       Request from SEARCH (model, trace subPath and Planner from planner.json set here) plus the
 #       recipe as baseline when given; waits for the Run; saves run.json, cand-*.json, pick.txt.
-#       TRUST_REMOTE_CODE=1 sets spec.overrides.trustRemoteCode (models with custom code).
 #   model_check.sh deploy  OUT CANDIDATE DGD     export the Candidate unchanged, create, wait Ready
 #   model_check.sh serve   OUT DGD MODEL LONG_TOKENS TRACE.jsonl
 #       smoke (incl. a LONG_TOKENS prompt) and a replay of TRACE from the client Pod; phases.json
@@ -28,15 +27,13 @@ request)
   MODEL=$1 SEARCH=$(abs "$2") TRACE=$3 RECIPE=$(abs "${4:-}") THETA=${5:-}
   NAME=$(basename "$OUT" | tr '[:upper:]_.' '[:lower:]--')
   python3 - "$SEARCH" "$MODEL" "$TRACE" "$NAME" "$EX/env/aws-dev-02/planner.json" > search.yaml <<'PY'
-import json, os, sys, yaml
+import json, sys, yaml
 s = yaml.safe_load(open(sys.argv[1]))
 s["metadata"]["name"] = sys.argv[4]
 s["spec"]["model"]["name"] = sys.argv[2]
 s["spec"]["workload"]["trace"]["source"]["persistentVolumeClaim"]["subPath"] = sys.argv[3]
 s["spec"]["aisim"]["inputOverrides"].get("engine", {}).pop("context_length", None)
 s["spec"]["planner"] = {"config": json.load(open(sys.argv[5]))}
-if os.environ.get("TRUST_REMOTE_CODE") == "1":
-    s["spec"].setdefault("overrides", {})["trustRemoteCode"] = True
 print(yaml.safe_dump(s))
 PY
   if [ -n "$RECIPE" ]; then
