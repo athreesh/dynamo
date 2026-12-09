@@ -237,29 +237,35 @@ func (r *workloadProgramResult) applyRolloutPacing(
 }
 
 // rolloutPacingWakeup returns how long until this step's pacing can next
-// change without any watched write: the earliest applied decision expiry or
-// the rollout deadline (R4). It returns false when no component is paced.
+// change without any watched write (R4): the earliest expiry of a decision the
+// step applied, or the rollout deadline while it still mattered to the step.
+// A time already crossed since the step was computed requeues immediately, so
+// a lapse between stepping and scheduling is never dropped. It returns false
+// when nothing the step used can still lapse.
 func rolloutPacingWakeup(
 	dgd *nvidiacomv1beta1.DynamoGraphDeployment,
 	pacing map[string]dynamo.RolloutPacing,
 	now time.Time,
 ) (time.Duration, bool) {
-	if len(pacing) == 0 {
-		return 0, false
-	}
+	deadline, hasDeadline := rolloutPacingDeadline(dgd)
 	var next time.Time
-	if deadline, ok := rolloutPacingDeadline(dgd); ok && deadline.After(now) {
-		next = deadline
+	consider := func(t time.Time) {
+		if next.IsZero() || t.Before(next) {
+			next = t
+		}
 	}
 	for _, p := range pacing {
-		if p.ExpiresAt.After(now) && (next.IsZero() || p.ExpiresAt.Before(next)) {
-			next = p.ExpiresAt
+		if p.Reason == rolloutPacingPlannerFloor {
+			consider(p.ExpiresAt)
+		}
+		if hasDeadline && p.Reason != rolloutPacingDeadlinePassed {
+			consider(deadline)
 		}
 	}
 	if next.IsZero() {
 		return 0, false
 	}
-	return next.Sub(now), true
+	return max(next.Sub(now), time.Nanosecond), true
 }
 
 // rolloutPacingDecisionChanged reports whether a DGDSA update changed

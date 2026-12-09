@@ -257,6 +257,9 @@ func TestRolloutPacingWakeup(t *testing.T) {
 	expiresSoon := dynamo.RolloutPacing{Reason: rolloutPacingPlannerFloor, ExpiresAt: now.Add(2 * time.Minute)}
 	expiresLater := dynamo.RolloutPacing{Reason: rolloutPacingPlannerFloor, ExpiresAt: now.Add(20 * time.Minute)}
 	fallback := dynamo.RolloutPacing{Reason: rolloutPacingDecisionExpired}
+	lapsed := dynamo.RolloutPacing{Reason: rolloutPacingPlannerFloor, ExpiresAt: now.Add(-time.Millisecond)}
+	pastDeadline := dynamo.RolloutPacing{Reason: rolloutPacingDeadlinePassed}
+	overdue := metav1.NewTime(now.Add(-61 * time.Minute))
 
 	tests := []struct {
 		name      string
@@ -270,6 +273,9 @@ func TestRolloutPacingWakeup(t *testing.T) {
 		{"the deadline wins when it comes first", map[string]dynamo.RolloutPacing{"a": expiresLater}, &started, true, 10 * time.Minute},
 		{"a fallback still wakes at the deadline", map[string]dynamo.RolloutPacing{"a": fallback}, &started, true, 10 * time.Minute},
 		{"a fallback without a start time has nothing to wait for", map[string]dynamo.RolloutPacing{"a": fallback}, nil, false, 0},
+		{"S009 an expiry crossed after the step requeues at once", map[string]dynamo.RolloutPacing{"a": lapsed}, &started, true, time.Nanosecond},
+		{"S009 a deadline crossed after the step requeues at once", map[string]dynamo.RolloutPacing{"a": expiresLater}, &overdue, true, time.Nanosecond},
+		{"a step that already saw the deadline does not spin", map[string]dynamo.RolloutPacing{"a": pastDeadline}, &overdue, false, 0},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
