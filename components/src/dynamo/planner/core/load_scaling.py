@@ -720,10 +720,11 @@ class LoadScalingMixin:
             f"Agg scaling decisions: prefill={p_desired}, decode={d_desired} (current={num_workers})"
         )
 
-        if p_desired is not None and p_desired > num_workers:
-            desired = p_desired
-        elif d_desired is not None and d_desired > num_workers:
-            desired = d_desired
+        ups = [d for d in (p_desired, d_desired) if d is not None and d > num_workers]
+        if ups:
+            # Either latency check can call for more replicas; the shared pool
+            # needs the larger of the two steps.
+            desired = max(ups)
         elif p_desired is None and d_desired is not None and d_desired < num_workers:
             # Prefill signal unavailable: allow decode-only scale-down.
             desired = d_desired
@@ -1541,9 +1542,12 @@ class LoadScalingMixin:
             ):
                 # A step lands only after the lead time, so size it to the
                 # estimates: latency under backlog falls about with the share
-                # of load each worker gets. Only a local GPU ceiling bounds
-                # such a step, so without one the step stays one replica.
-                desired = max(desired, math.ceil(num_workers * min(estimates) / sla))
+                # of load each worker gets, so the pool needs about
+                # sum(estimates) / sla workers. The least-loaded worker alone
+                # (often a fresh replica) under-sizes the step. Only a local
+                # GPU ceiling bounds such a step, so without one it stays one
+                # replica.
+                desired = max(desired, math.ceil(sum(estimates) / sla))
             logger.info(
                 f"Load-based {label}: ALL above SLA, scaling up to {desired} "
                 f"(scale-up lead time {lead:.0f} s)"

@@ -54,7 +54,11 @@ def _decide(state, estimates, workers=1):
     [
         (0.0, [120000.0], 1, 2),  # no lead time: one replica per step
         (600.0, [120000.0], 1, 40),  # sized to the estimate
-        (600.0, [4000.0, 9000.0], 2, 3),  # the least loaded worker sizes it
+        # the summed estimates size it: 13 s of backlog latency over a 3 s SLA
+        (600.0, [4000.0, 9000.0], 2, 5),
+        # a fresh replica's low estimate does not shrink the step (GPU check 2:
+        # min-based sizing gave 3)
+        (600.0, [3500.0, 7000.0, 8000.0], 3, 7),
         (600.0, [3100.0], 1, 2),  # never less than one more
     ],
 )
@@ -321,3 +325,18 @@ def test_held_two_replica_startup_waits_for_both_replicas():
             )
         )
     assert state._scale_up_lead_s() == 600.0
+
+
+# GPU check 2 (2026-12-07 23:39:01Z): TTFT asked for 3 workers and ITL for 6,
+# and the aggregated pool took 3. The shared pool needs the larger step.
+@pytest.mark.parametrize(
+    ("ttft", "itl", "expected"),
+    [(3, 6, 6), (6, 3, 6), (3, 2, 3), (2, 4, 4), (None, 5, 5)],
+)
+def test_agg_pool_takes_the_larger_scale_up(ttft, itl, expected):
+    from dynamo.planner.tests.scaling_stubs import StubFleet
+
+    fleet = StubFleet("agg", decode=2)
+    fleet.st._agg_prefill_scaling = lambda stats, n, _: ttft
+    fleet.st._agg_decode_scaling = lambda stats, n: itl
+    assert fleet.tick().decision == (None, expected)
