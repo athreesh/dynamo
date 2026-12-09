@@ -99,7 +99,8 @@ serve)
   t0=$(grep "replay started" steps.log | tail -1 | cut -d" " -f1)
   t1=$(ts)
   awk -F'\t' -v a="$t0" -v b="$t1" 'NR>1 && $1>=a && $1<=b && $2!="" {print $2"\t"$4}' "$OUT/monitor.tsv" | sort -u > replay-shapes.tsv
-  if [ "$(wc -l < replay-shapes.tsv)" -le 1 ]; then log "shape constant during replay: $(tr '\t\n' '  ' < replay-shapes.tsv)"
+  if [ ! -s replay-shapes.tsv ]; then log "shape unknown during replay: no successful spec samples"
+  elif [ "$(wc -l < replay-shapes.tsv)" -eq 1 ]; then log "shape constant during replay: $(tr '\t\n' '  ' < replay-shapes.tsv)"
   else log "shape CHANGED during replay (spec, ready GPU Pods): $(tr '\t\n' ' ;' < replay-shapes.tsv)"; fi
   kr logs -l "nvidia.com/dynamo-graph-deployment-name=$DGD,nvidia.com/dynamo-component-type=planner" --tail=-1 > planner.log 2>&1 || true
   grep -a "readiness=" planner.log | head -5 | tee planner-seed.txt || true ;;
