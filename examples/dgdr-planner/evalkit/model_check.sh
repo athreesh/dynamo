@@ -36,7 +36,7 @@ case $step in
 request)
   MODEL=$1 SEARCH=$(abs "$2") TRACE=$3 RECIPE=$(abs "${4:-}") THETA=${5:-}
   NAME=$(basename "$OUT" | tr '[:upper:]_.' '[:lower:]--')
-  python3 - "$SEARCH" "$MODEL" "$TRACE" "$NAME" "${PLANNER_JSON:-$EX/env/aws-dev-02/planner.json}" > search.yaml <<'PY'
+  python3 - "$SEARCH" "$MODEL" "$TRACE" "$NAME" "$(abs "${PLANNER_JSON:-$EX/env/aws-dev-02/planner.json}")" > search.yaml <<'PY'
 import json, sys, yaml
 s = yaml.safe_load(open(sys.argv[1]))
 s["metadata"]["name"] = sys.argv[4]
