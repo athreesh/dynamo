@@ -30,6 +30,19 @@ def test_recall_seconds_runs_from_trigger_to_endpoint():
     }
 
 
+def test_endpoint_is_interval_start_even_when_confirmed_after_the_deadline():
+    result, _ = cycle({"wait_recall_endpoint": 40}, recall_timeout_s=60)  # starts at 45 s, confirmed at 75 s
+    assert result.outcome == s.OK and result.recall_seconds == 45.0
+    endpoint = result.marks[-1]
+    assert endpoint.wall_ns - result.marks[-2].wall_ns == 40_000_000_000
+
+
+def test_interval_starting_after_the_deadline_is_a_timeout():
+    result, _ = cycle({"wait_recall_endpoint": 56}, recall_timeout_s=60)  # starts at 61 s
+    assert result.outcome == s.TIMEOUT and result.failed_phase == s.RECALL_ENDPOINT
+    assert result.recall_seconds is None
+
+
 def test_borrower_work_counts_only_the_lease():
     result, _ = cycle(lease_s=60)
     assert result.work == s.BorrowerWork(trajectories_completed=6, tokens_completed=6000, tokens_lost=0)

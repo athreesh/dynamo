@@ -28,7 +28,7 @@ class Backend(Protocol):
     def start_serving(self, deadline): ...
     def wait_engine_ready(self, deadline): ...
     def first_token(self, deadline): ...
-    def wait_recall_endpoint(self, deadline): ...
+    def wait_recall_endpoint(self, deadline) -> int: ...  # monotonic ns of the interval start
     def identity(self) -> dict[str, str]: ...
     def cleanup(self): ...
 
@@ -60,25 +60,38 @@ RECALL_STEPS = (
 )
 
 
-def run_cycle(backend, cycle_id, *, lease_s, lend_timeout_s=900.0, recall_timeout_s=300.0, clock=None):
+def run_cycle(
+    backend, cycle_id, *, lease_s, lend_timeout_s=900.0, recall_timeout_s=300.0, confirm_s=30.0, clock=None
+):
     """Lend, let the borrower work for lease_s, then recall.
 
-    A recall that has not reached the endpoint recall_timeout_s after the
-    trigger is a timeout; any exception in a step is a failure. Both are
-    recorded, never raised, and cleanup always runs.
+    The recall endpoint is the start of the first qualifying interval, which
+    the back end reports once it has verified the whole interval. A recall
+    whose endpoint is later than recall_timeout_s after the trigger is a
+    timeout; the back end gets confirm_s beyond that to finish verifying an
+    interval that started in time. Any exception in a step is a failure.
+    Both are recorded, never raised, and cleanup always runs.
     """
     clock = clock or Clock()
     result = s.CycleResult(cycle_id=cycle_id, mechanism=backend.mechanism)
 
-    def mark(phase):
-        result.marks.append(s.Mark(phase, clock.wall_ns(), clock.monotonic_ns()))
+    def mark(phase, observed_ns=None):
+        now = clock.monotonic_ns()
+        observed_ns = now if observed_ns is None else observed_ns
+        result.marks.append(s.Mark(phase, clock.wall_ns() - (now - observed_ns), observed_ns))
 
     def run(steps, timeout_s):
         deadline = clock.monotonic_ns() / 1e9 + timeout_s
         for method, phase in steps:
+            observed_ns = None
             try:
-                value = getattr(backend, method)(deadline)
-                if clock.monotonic_ns() / 1e9 > deadline:
+                if phase == s.RECALL_ENDPOINT:
+                    observed_ns = getattr(backend, method)(deadline + confirm_s)
+                    value, reached = None, observed_ns / 1e9
+                else:
+                    value = getattr(backend, method)(deadline)
+                    reached = clock.monotonic_ns() / 1e9
+                if reached > deadline:
                     raise StepTimeout(f"{phase} reached after the deadline")
             except StepTimeout as error:
                 result.outcome, result.failed_phase, result.error = s.TIMEOUT, phase, str(error)
@@ -89,7 +102,7 @@ def run_cycle(backend, cycle_id, *, lease_s, lend_timeout_s=900.0, recall_timeou
                 return False
             if isinstance(value, s.BorrowerWork):
                 result.work = value
-            mark(phase)
+            mark(phase, observed_ns)
         return True
 
     try:
