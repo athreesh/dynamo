@@ -21,6 +21,7 @@ Writes S.jsonl (Mooncake), S.jsonl.gz (Dynamo) and S.stats.json.
 """
 
 import argparse
+import collections
 import gzip
 import json
 import math
@@ -70,15 +71,21 @@ def warp(rows, multiplier, seconds):
     gaps = [b["timestamp"] - a["timestamp"] for a, b in zip(rows, rows[1:])]
     span = rows[-1]["timestamp"] + (sum(gaps) / len(gaps) if gaps else 1000)
     out, step_ms = [], 100.0
-    t_real, t_base, loop = 0.0, 0.0, 0
+    # Integrate m(t) in 100 ms steps (m held constant within a step) and place each
+    # arrival at its exact crossing inside the step, so close arrivals stay apart.
+    seg_real, seg_base, loop = 0.0, 0.0, 0
+    rate = multiplier(0.0)
     horizon = seconds * 1000.0
+    t_real = 0.0
     while t_real < horizon:
         offset = loop * span
         for r in rows:
             target = offset + r["timestamp"]
-            while t_base < target and t_real < horizon:
-                t_base += multiplier(t_real / 1000.0) * step_ms
-                t_real += step_ms
+            while seg_base + rate * step_ms < target and seg_real < horizon:
+                seg_base += rate * step_ms
+                seg_real += step_ms
+                rate = multiplier(seg_real / 1000.0)
+            t_real = seg_real + (target - seg_base) / rate
             if t_real >= horizon:
                 break
             out.append(
@@ -125,6 +132,7 @@ def stats(rows, phases):
         dur = (sel[-1]["timestamp"] - sel[0]["timestamp"]) / 1000 or 1
         isl = [r["input_length"] for r in sel]
         osl = [r["output_length"] for r in sel]
+        same = collections.Counter(r["timestamp"] for r in sel).values()
         return {
             "requests": len(sel),
             "rate_rps": round(len(sel) / dur, 3),
@@ -133,6 +141,8 @@ def stats(rows, phases):
             "isl_max": max(isl),
             "osl_p50": pct(osl, 0.5),
             "osl_p90": pct(osl, 0.9),
+            "shared_timestamp_requests": sum(n for n in same if n > 1),
+            "max_same_timestamp": max(same),
         }
 
     result = {"all": one(rows)}
