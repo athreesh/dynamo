@@ -2,6 +2,7 @@
 # Remove this tenant's node-local compile cache (cluster-profile workers.initContainers
 # compile-cache-dir) from every GPU node: one short pod per node deletes
 # /var/cache/dgdr-compile/amaddipoti-dgdr and the parent only if it is then empty.
+# Exits non-zero unless every GPU node reports CLEAN.
 # Usage: clean-compile-cache.sh   (VCKUBE, CTX, NS as in upload-trace.sh)
 set -euo pipefail
 export KUBECONFIG=${VCKUBE:-/tmp/vc-aws.kubeconfig}
@@ -11,6 +12,8 @@ nodes=$("${K[@]}" get nodes -o json | python3 -c 'import json,sys
 for n in json.load(sys.stdin)["items"]:
     if int(n["status"].get("allocatable", {}).get("nvidia.com/gpu", "0")) > 0:
         print(n["metadata"]["name"])')
+[ -n "$nodes" ] || { echo "no GPU nodes found" >&2; exit 1; }
+fail=0
 for node in $nodes; do
   pod=clean-compile-cache-$RANDOM
   "${K[@]}" create -f - >/dev/null <<POD
@@ -30,7 +33,13 @@ spec:
     volumeMounts: [{name: c, mountPath: /c}]
   volumes: [{name: c, hostPath: {path: /var/cache/dgdr-compile, type: DirectoryOrCreate}}]
 POD
-  "${K[@]}" wait pod/$pod --for=jsonpath='{.status.phase}'=Succeeded --timeout=3m >/dev/null
-  echo "$node $("${K[@]}" logs $pod)"
-  "${K[@]}" delete pod $pod --wait=false >/dev/null
+  out=TIMEOUT
+  if "${K[@]}" wait pod/$pod --for=jsonpath='{.status.phase}'=Succeeded --timeout=3m >/dev/null; then
+    out=$("${K[@]}" logs $pod)
+  fi
+  echo "$node $out"
+  [ "$out" = CLEAN ] || fail=1
+  "${K[@]}" delete pod $pod --wait=false >/dev/null || echo "could not delete pod $pod" >&2
 done
+[ $fail = 0 ] || echo "compile cache cleanup incomplete on at least one node" >&2
+exit $fail
