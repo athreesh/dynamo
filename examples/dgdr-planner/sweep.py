@@ -153,10 +153,12 @@ def plan(a):
     for root, _, files in os.walk(a.recipes):
         for f in sorted(files):
             p = os.path.join(root, f)
-            # kustomize/ holds the sources the deploy-*.yaml files are rendered from
+            # kustomize/ holds the sources the deploy-*.yaml files are rendered from;
+            # templates/ holds placeholders, not recipes
             if (
                 "/vllm/" not in p
                 or "/kustomize/" in p
+                or os.path.relpath(p, a.recipes).startswith("templates/")
                 or not f.endswith((".yaml", ".yml"))
             ):
                 continue
@@ -172,7 +174,13 @@ def plan(a):
             facts = recipe_facts(p)
             for sku in a.skus.split(","):
                 cid = hashlib.sha1(f"{rel}|{sku}".encode()).hexdigest()[:10]
-                cell = {"id": cid, "recipe": rel, "path": p, "sku": sku, **facts}
+                cell = {
+                    "id": cid,
+                    "recipe": rel,
+                    "path": os.path.abspath(p),
+                    "sku": sku,
+                    **facts,
+                }
                 out.write(json.dumps(cell) + "\n")
                 n += 1
     print(f"{len(recipes)} recipes, {n} cells")
