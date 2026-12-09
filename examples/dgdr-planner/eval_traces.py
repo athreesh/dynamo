@@ -35,7 +35,7 @@ HASH_STRIDE = 10**9  # per repetition, larger than any hash id in a trace
 
 
 def read_rows(path):
-    """Mooncake rows (timestamp ms from 0, input_length, output_length, hash_ids), sorted."""
+    """Mooncake rows (timestamp ms from 0, input/output length, hash_ids), sorted."""
     opener = gzip.open if path.endswith(".gz") else open
     rows = []
     with opener(path, "rt") as f:
@@ -66,7 +66,7 @@ def read_rows(path):
 
 
 def warp(rows, multiplier, seconds):
-    """Replay rows (repeated) with load multiplier m(t) for `seconds`; returns new rows."""
+    """Replay rows (repeated) at load multiplier m(t) for `seconds`; new rows."""
     gaps = [b["timestamp"] - a["timestamp"] for a, b in zip(rows, rows[1:])]
     span = rows[-1]["timestamp"] + (sum(gaps) / len(gaps) if gaps else 1000)
     out, step_ms = [], 100.0
@@ -183,12 +183,19 @@ def main():
     if args.mode == "step":
         base, total = args.base_seconds, args.base_seconds + args.step_seconds
         out = warp(rows, lambda t: 1.0 if t < base else args.factor, total)
-        phases = {"phase_1x": (0, base * 1000), "phase_step": (base * 1000, total * 1000)}
+        phases = {
+            "phase_1x": (0, base * 1000),
+            "phase_step": (base * 1000, total * 1000),
+        }
     elif args.mode == "cycle":
         T, lo, hi = args.seconds, args.low, args.high
         out = warp(rows, lambda t: lo + (hi - lo) * math.sin(math.pi * t / T), T)
         third = T * 1000 / 3
-        phases = {"rise": (0, third), "peak": (third, 2 * third), "fall": (2 * third, 3 * third)}
+        phases = {
+            "rise": (0, third),
+            "peak": (third, 2 * third),
+            "fall": (2 * third, 3 * third),
+        }
     else:
         out = mismatch(
             rows, args.input_scale, args.max_input, args.max_output, args.rate_scale
