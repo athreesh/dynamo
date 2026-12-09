@@ -9,14 +9,20 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
+	"slices"
+	"strings"
 	"time"
 
 	nvidiacomv1alpha1 "github.com/ai-dynamo/dynamo/deploy/operator/api/v1alpha1"
 	nvidiacomv1beta1 "github.com/ai-dynamo/dynamo/deploy/operator/api/v1beta1"
 	"github.com/ai-dynamo/dynamo/deploy/operator/internal/dynamo"
+	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
+	"sigs.k8s.io/controller-runtime/pkg/event"
 )
 
 const (
@@ -164,4 +170,104 @@ func rollingStepTargets(
 	scaleUpBudget := max(int32(0), desired+maxSurge-oldState.Spec-newState.Spec)
 	newTarget = min(desired, newState.Spec+scaleUpBudget)
 	return oldTarget, newTarget
+}
+
+// Condition and reasons that report Planner pacing on the DGD (R6, R7).
+const (
+	conditionTypeRolloutPacing     = "RolloutPacing"
+	rolloutPacingReasonApplied     = "PlannerFloorApplied"
+	rolloutPacingReasonLimiting    = "PlannerFloorLimiting"
+	rolloutPacingReasonFallback    = "StaticFloorFallback"
+	rolloutPacingEventFallback     = "RolloutPacingFallback"
+	rolloutPacingEventLimiting     = "RolloutPacingLimited"
+	rolloutPacingEventPlannerFloor = "RolloutPacingApplied"
+)
+
+// applyRolloutPacing sets the RolloutPacing condition from this step's
+// per-component floors and queues one event when its reason changes. A step
+// without paced components removes the condition.
+func (r *workloadProgramResult) applyRolloutPacing(
+	generation int64,
+	pacing map[string]dynamo.RolloutPacing,
+) {
+	// Copy the persisted reason: SetStatusCondition updates the condition in place.
+	previousReason := ""
+	if previous := meta.FindStatusCondition(r.Status.Conditions, conditionTypeRolloutPacing); previous != nil {
+		previousReason = previous.Reason
+	}
+	if len(pacing) == 0 {
+		meta.RemoveStatusCondition(&r.Status.Conditions, conditionTypeRolloutPacing)
+		return
+	}
+
+	// Any fallback outranks a limiting floor, which outranks a floor that changed nothing.
+	var fallbacks, limited, applied []string
+	for _, name := range slices.Sorted(maps.Keys(pacing)) {
+		p := pacing[name]
+		switch {
+		case p.Reason != rolloutPacingPlannerFloor:
+			fallbacks = append(fallbacks, fmt.Sprintf("%s: %s, static floor %d", name, p.Reason, p.StaticFloor))
+		case p.Limited:
+			limited = append(limited, fmt.Sprintf("%s: floor %d above static %d", name, p.Floor, p.StaticFloor))
+		default:
+			applied = append(applied, fmt.Sprintf("%s: floor %d", name, p.Floor))
+		}
+	}
+	condition := metav1.Condition{Type: conditionTypeRolloutPacing, ObservedGeneration: generation}
+	eventType, eventReason := corev1.EventTypeNormal, rolloutPacingEventPlannerFloor
+	switch {
+	case len(fallbacks) > 0:
+		condition.Status, condition.Reason = metav1.ConditionFalse, rolloutPacingReasonFallback
+		condition.Message = strings.Join(fallbacks, "; ")
+		eventType, eventReason = corev1.EventTypeWarning, rolloutPacingEventFallback
+	case len(limited) > 0:
+		condition.Status, condition.Reason = metav1.ConditionTrue, rolloutPacingReasonLimiting
+		condition.Message = strings.Join(limited, "; ")
+		eventReason = rolloutPacingEventLimiting
+	default:
+		condition.Status, condition.Reason = metav1.ConditionTrue, rolloutPacingReasonApplied
+		condition.Message = strings.Join(applied, "; ")
+	}
+	meta.SetStatusCondition(&r.Status.Conditions, condition)
+
+	// Events follow the persisted condition's reason, so an unchanged state emits nothing.
+	if previousReason != condition.Reason {
+		r.Eventf(eventType, eventReason, "Rollout pacing: %s", condition.Message)
+	}
+}
+
+// rolloutPacingWakeup returns how long until this step's pacing can next
+// change without any watched write: the earliest applied decision expiry or
+// the rollout deadline (R4). It returns false when no component is paced.
+func rolloutPacingWakeup(
+	dgd *nvidiacomv1beta1.DynamoGraphDeployment,
+	pacing map[string]dynamo.RolloutPacing,
+	now time.Time,
+) (time.Duration, bool) {
+	if len(pacing) == 0 {
+		return 0, false
+	}
+	var next time.Time
+	if deadline, ok := rolloutPacingDeadline(dgd); ok && deadline.After(now) {
+		next = deadline
+	}
+	for _, p := range pacing {
+		if p.ExpiresAt.After(now) && (next.IsZero() || p.ExpiresAt.Before(next)) {
+			next = p.ExpiresAt
+		}
+	}
+	if next.IsZero() {
+		return 0, false
+	}
+	return next.Sub(now), true
+}
+
+// rolloutPacingDecisionChanged reports whether a DGDSA update changed
+// Planner's decision, which can unblock or slow the owner's rollout (R4).
+func rolloutPacingDecisionChanged(e event.UpdateEvent) bool {
+	if e.ObjectOld == nil || e.ObjectNew == nil {
+		return false
+	}
+	return e.ObjectOld.GetAnnotations()[KubeAnnotationRolloutPacingDecision] !=
+		e.ObjectNew.GetAnnotations()[KubeAnnotationRolloutPacingDecision]
 }

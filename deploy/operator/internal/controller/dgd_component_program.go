@@ -20,6 +20,7 @@ package controller
 import (
 	"context"
 	"fmt"
+	"time"
 
 	nvidiacomv1beta1 "github.com/ai-dynamo/dynamo/deploy/operator/api/v1beta1"
 	"github.com/ai-dynamo/dynamo/deploy/operator/internal/features"
@@ -159,6 +160,11 @@ func (p *componentProgram) Reconcile(
 	}
 	programResult.applyReconcileResult(req.DGD.Generation, result)
 	programResult.applyRetuneStatus(req.DGD, result.RetuneTargetsAcknowledged)
+	programResult.applyRolloutPacing(req.DGD.Generation, result.RolloutPacing)
+	if wakeup, ok := rolloutPacingWakeup(req.DGD, result.RolloutPacing, time.Now()); ok &&
+		(programResult.RequeueAfter == 0 || wakeup < programResult.RequeueAfter) {
+		programResult.RequeueAfter = wakeup
+	}
 	return programResult, nil
 }
 

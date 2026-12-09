@@ -17,6 +17,7 @@ import (
 	commoncontroller "github.com/ai-dynamo/dynamo/deploy/operator/internal/controller_common"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/tools/events"
@@ -28,7 +29,7 @@ import (
 // decision of minServing 8 on the worker's DGDSA.
 var _ = Describe("Planner rollout pacing on the component path", func() {
 	DescribeTable("steps the old generation against the Planner floor",
-		func(optIn bool, generationOffset int64, expiresIn time.Duration, expectOld int32) {
+		func(optIn bool, generationOffset int64, expiresIn time.Duration, expectOld int32, expectReason string) {
 			ctx := context.Background()
 			name := "pacing-" + strings.ToLower(strings.ReplaceAll(CurrentSpecReport().LeafNodeText, " ", "-"))
 			annotations := map[string]string{}
@@ -103,11 +104,19 @@ var _ = Describe("Planner rollout pacing on the component path", func() {
 			}
 			Expect(oldReplicas).To(Equal([]int32{expectOld}))
 
+			By("reporting which floor paced the step")
+			condition := meta.FindStatusCondition(current.Status.Conditions, conditionTypeRolloutPacing)
+			if expectReason == "" {
+				Expect(condition).To(BeNil())
+				return
+			}
+			Expect(condition).NotTo(BeNil())
+			Expect(condition.Reason).To(Equal(expectReason))
 		},
-		Entry("T1 a valid floor removes 2", true, int64(0), 5*time.Minute, int32(8)),
-		Entry("T2 an expired floor removes 4", true, int64(0), -time.Minute, int32(6)),
-		Entry("T3 a stale generation removes 4", true, int64(-1), 5*time.Minute, int32(6)),
-		Entry("T6 opted out removes 4", false, int64(0), 5*time.Minute, int32(6)),
+		Entry("T1 a valid floor removes 2", true, int64(0), 5*time.Minute, int32(8), rolloutPacingReasonLimiting),
+		Entry("T2 an expired floor removes 4", true, int64(0), -time.Minute, int32(6), rolloutPacingReasonFallback),
+		Entry("T3 a stale generation removes 4", true, int64(-1), 5*time.Minute, int32(6), rolloutPacingReasonFallback),
+		Entry("T6 opted out removes 4", false, int64(0), 5*time.Minute, int32(6), ""),
 	)
 })
 

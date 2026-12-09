@@ -13,13 +13,17 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/utils/ptr"
+	"sigs.k8s.io/controller-runtime/pkg/event"
 
 	nvidiacomv1alpha1 "github.com/ai-dynamo/dynamo/deploy/operator/api/v1alpha1"
 	nvidiacomv1beta1 "github.com/ai-dynamo/dynamo/deploy/operator/api/v1beta1"
 	"github.com/ai-dynamo/dynamo/deploy/operator/internal/consts"
+	"github.com/ai-dynamo/dynamo/deploy/operator/internal/dynamo"
 )
 
 // pacingWorkerDCD builds one worker DCD of the "paced" test DGD at a worker hash.
@@ -190,6 +194,116 @@ func TestResolveRolloutPacingFloor(t *testing.T) {
 			pacing := resolveRolloutPacingFloor(tt.decision, tt.found, 1, time.Time{}, false, now, 8, 2)
 			assert.Equal(t, tt.expectFloor, pacing.Floor)
 			assert.Equal(t, tt.expectWhy, pacing.Reason)
+		})
+	}
+}
+
+func TestApplyRolloutPacing(t *testing.T) {
+	applied := dynamo.RolloutPacing{Reason: rolloutPacingPlannerFloor, StaticFloor: 6, Floor: 8}
+	limited := dynamo.RolloutPacing{Reason: rolloutPacingPlannerFloor, StaticFloor: 6, Floor: 8, Limited: true}
+	expired := dynamo.RolloutPacing{Reason: rolloutPacingDecisionExpired, StaticFloor: 6, Floor: 6}
+
+	tests := []struct {
+		name           string
+		previousReason string
+		pacing         map[string]dynamo.RolloutPacing
+		expectReason   string
+		expectEvent    string
+	}{
+		{"no paced components removes the condition", rolloutPacingReasonLimiting, nil, "", ""},
+		{"a fallback outranks a limiting floor and warns", rolloutPacingReasonLimiting, map[string]dynamo.RolloutPacing{"a": limited, "b": expired}, rolloutPacingReasonFallback, rolloutPacingEventFallback},
+		{"a newly limiting floor emits an event", rolloutPacingReasonApplied, map[string]dynamo.RolloutPacing{"a": limited}, rolloutPacingReasonLimiting, rolloutPacingEventLimiting},
+		{"an unchanged reason emits nothing", rolloutPacingReasonLimiting, map[string]dynamo.RolloutPacing{"a": limited}, rolloutPacingReasonLimiting, ""},
+		{"a floor that changed nothing is reported as applied", "", map[string]dynamo.RolloutPacing{"a": applied}, rolloutPacingReasonApplied, rolloutPacingEventPlannerFloor},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Log("Start from the previously persisted condition")
+			result := workloadProgramResult{}
+			if tt.previousReason != "" {
+				meta.SetStatusCondition(&result.Status.Conditions, metav1.Condition{
+					Type: conditionTypeRolloutPacing, Status: metav1.ConditionTrue, Reason: tt.previousReason,
+				})
+			}
+
+			t.Log("Apply this step's pacing")
+			result.applyRolloutPacing(3, tt.pacing)
+			condition := meta.FindStatusCondition(result.Status.Conditions, conditionTypeRolloutPacing)
+			if tt.expectReason == "" {
+				assert.Nil(t, condition)
+			} else {
+				require.NotNil(t, condition)
+				assert.Equal(t, tt.expectReason, condition.Reason)
+				assert.Equal(t, int64(3), condition.ObservedGeneration)
+			}
+			if tt.expectEvent == "" {
+				assert.Empty(t, result.Events)
+				return
+			}
+			require.Len(t, result.Events, 1)
+			assert.Equal(t, tt.expectEvent, result.Events[0].Reason)
+			wantType := corev1.EventTypeNormal
+			if tt.expectEvent == rolloutPacingEventFallback {
+				wantType = corev1.EventTypeWarning
+			}
+			assert.Equal(t, wantType, result.Events[0].Type)
+		})
+	}
+}
+
+func TestRolloutPacingWakeup(t *testing.T) {
+	now := time.Now()
+	started := metav1.NewTime(now.Add(-50 * time.Minute))
+	expiresSoon := dynamo.RolloutPacing{Reason: rolloutPacingPlannerFloor, ExpiresAt: now.Add(2 * time.Minute)}
+	expiresLater := dynamo.RolloutPacing{Reason: rolloutPacingPlannerFloor, ExpiresAt: now.Add(20 * time.Minute)}
+	fallback := dynamo.RolloutPacing{Reason: rolloutPacingDecisionExpired}
+
+	tests := []struct {
+		name      string
+		pacing    map[string]dynamo.RolloutPacing
+		startTime *metav1.Time
+		expectOK  bool
+		expect    time.Duration
+	}{
+		{"no paced component never wakes", nil, &started, false, 0},
+		{"the earliest decision expiry wins", map[string]dynamo.RolloutPacing{"a": expiresLater, "b": expiresSoon}, &started, true, 2 * time.Minute},
+		{"the deadline wins when it comes first", map[string]dynamo.RolloutPacing{"a": expiresLater}, &started, true, 10 * time.Minute},
+		{"a fallback still wakes at the deadline", map[string]dynamo.RolloutPacing{"a": fallback}, &started, true, 10 * time.Minute},
+		{"a fallback without a start time has nothing to wait for", map[string]dynamo.RolloutPacing{"a": fallback}, nil, false, 0},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			dgd := &nvidiacomv1beta1.DynamoGraphDeployment{}
+			dgd.Status.RollingUpdate = &nvidiacomv1beta1.RollingUpdateStatus{StartTime: tt.startTime}
+			wakeup, ok := rolloutPacingWakeup(dgd, tt.pacing, now)
+			assert.Equal(t, tt.expectOK, ok)
+			assert.Equal(t, tt.expect, wakeup)
+		})
+	}
+}
+
+func TestRolloutPacingDecisionChanged(t *testing.T) {
+	adapter := func(annotations map[string]string) *nvidiacomv1alpha1.DynamoGraphDeploymentScalingAdapter {
+		return &nvidiacomv1alpha1.DynamoGraphDeploymentScalingAdapter{Annotations: annotations}
+	}
+	decision := map[string]string{KubeAnnotationRolloutPacingDecision: `{"minServing":8}`}
+	other := map[string]string{KubeAnnotationRolloutPacingDecision: `{"minServing":9}`}
+	fence := map[string]string{"dynamo.nvidia.com/planner-writer-fence": "w2"}
+
+	tests := []struct {
+		name     string
+		old, new map[string]string
+		expect   bool
+	}{
+		{"a new decision wakes the owner", nil, decision, true},
+		{"a changed decision wakes the owner", decision, other, true},
+		{"a removed decision wakes the owner", decision, nil, true},
+		{"an unchanged decision does not", decision, decision, false},
+		{"other annotation changes do not", fence, nil, false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.Equal(t, tt.expect, rolloutPacingDecisionChanged(event.UpdateEvent{ObjectOld: adapter(tt.old), ObjectNew: adapter(tt.new)}))
 		})
 	}
 }
