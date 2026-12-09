@@ -115,3 +115,14 @@ def test_spec_cap_stalls_whenever_min_serving_exceeds_desired(min_serving):
     assert run.completed_at is None
     # Stalls with old replicas still serving; the floor is held.
     assert run.samples[-1].old_ready > 0
+
+
+def test_completion_waits_for_old_replicas_to_release_gpus():
+    # S001 regression: desired 2, surge 2, maxUnavailable 0, startup 10s,
+    # termination 60s. New replicas are ready at t=10, so old ones start
+    # terminating at t=10 and hold GPUs until t=70.
+    cfg = FleetConfig(startup_s=10, terminate_s=60, tick_s=10)
+    run = run_rollout(Fleet.steady(cfg, "old", 2), 0, 600, _const(2), "2", "0")
+    assert run.serving_complete_at == 20
+    assert run.completed_at == 70
+    assert [s.gpus for s in run.samples if s.t >= 20] == [4] * 5

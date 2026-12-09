@@ -136,6 +136,9 @@ class Sample:
 class RolloutRun:
     start: float
     samples: list[Sample] = field(default_factory=list)
+    # First tick at which new ready >= desired and old ready == 0.
+    serving_complete_at: Optional[float] = None
+    # First tick at which, in addition, no old replica holds GPUs (drained).
     completed_at: Optional[float] = None
 
 
@@ -162,9 +165,15 @@ def run_rollout(
         fleet.advance(t)
         desired = desired_fn(t)
         old, new = fleet.state("old"), fleet.state("new")
+        # completeRollingUpdate (reconciler ~L708-760) waits for old workloads
+        # to drain and be deleted before it records completion, so terminating
+        # old replicas keep holding GPUs until then.
         if rollout_complete(desired, fleet.ready("old"), fleet.ready("new")):
-            run.completed_at = t
-            break
+            if run.serving_complete_at is None:
+                run.serving_complete_at = t
+            if not any(r.gen == "old" for r in fleet.replicas):
+                run.completed_at = t
+                break
         min_serving = min_serving_fn(t) if min_serving_fn else None
         res = step(
             desired, old, new, max_surge, max_unavailable, min_serving, floor_cap
