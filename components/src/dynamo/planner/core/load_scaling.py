@@ -1543,11 +1543,13 @@ class LoadScalingMixin:
                 # A step lands only after the lead time, so size it to the
                 # estimates: latency under backlog falls about with the share
                 # of load each worker gets, so the pool needs about
-                # sum(estimates) / sla workers. The least-loaded worker alone
-                # (often a fresh replica) under-sizes the step. Only a local
-                # GPU ceiling bounds such a step, so without one it stays one
-                # replica.
-                desired = max(desired, math.ceil(sum(estimates) / sla))
+                # workers * mean(estimates) / sla. The mean, not the sum: a
+                # replica may report one estimate per data-parallel rank. The
+                # least-loaded worker alone (often a fresh replica) under-sizes
+                # the step. Only a local GPU ceiling bounds such a step, so
+                # without one it stays one replica.
+                mean = sum(estimates) / len(estimates)
+                desired = max(desired, math.ceil(num_workers * mean / sla))
             logger.info(
                 f"Load-based {label}: ALL above SLA, scaling up to {desired} "
                 f"(scale-up lead time {lead:.0f} s)"

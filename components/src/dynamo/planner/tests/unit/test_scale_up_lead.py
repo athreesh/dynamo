@@ -59,6 +59,9 @@ def _decide(state, estimates, workers=1):
         # a fresh replica's low estimate does not shrink the step (GPU check 2:
         # min-based sizing gave 3)
         (600.0, [3500.0, 7000.0, 8000.0], 3, 7),
+        # S007: a fallback estimate per data-parallel rank (2 replicas x DP4) sizes
+        # the same as one per replica
+        (600.0, [4000.0] * 4 + [9000.0] * 4, 2, 5),
         (600.0, [3100.0], 1, 2),  # never less than one more
     ],
 )
