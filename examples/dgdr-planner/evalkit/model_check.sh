@@ -5,7 +5,8 @@
 #       Request from SEARCH (model, trace subPath and Planner from planner.json set here) plus the
 #       recipe as baseline when given; waits for the Run; saves run.json, cand-*.json, pick.txt.
 #       PLANNER_JSON=path overrides env/aws-dev-02/planner.json.
-#   model_check.sh deploy  OUT CANDIDATE DGD     export the Candidate unchanged, create, wait Ready
+#   model_check.sh deploy  OUT CANDIDATE|DGD.json DGD   export the Candidate (or take a rendered DGD file)
+#       unchanged, create, wait Ready. STATIC=1 removes the Planner component.
 #   model_check.sh serve   OUT DGD MODEL LONG_TOKENS TRACE.jsonl
 #       smoke (incl. a LONG_TOKENS prompt) and a replay of TRACE from the client Pod; phases.json
 #   model_check.sh down    OUT DGD               delete, wait for no Pods, GPU-h from monitor.tsv
@@ -68,10 +69,21 @@ PY
 deploy)
   CAND=$1 DGD=$2
   client_ready
-  k get dgdc "$CAND" -o json | jq --arg n "$DGD" '{apiVersion: "nvidia.com/v1beta1", kind: "DynamoGraphDeployment",
-    metadata: {name: $n, namespace: .metadata.namespace}, spec: .spec}' > dgd.json
-  k get dgdc "$CAND" -o json | jq -S .spec > cand-spec.json; jq -S .spec dgd.json > dgd-spec.json
-  cmp cand-spec.json dgd-spec.json && log "dgd.json spec identical to Candidate $CAND"
+  if [ -f "$ORIG/$CAND" ] || [ -f "$CAND" ]; then  # a rendered DGD file (recipe_to_dgd.sh)
+    F=$(abs "$CAND"); jq --arg n "$DGD" '.metadata.name = $n' "$F" > dgd.json
+    jq -S .spec "$F" > cand-spec.json; log "dgd.json from file $F"
+  else
+    k get dgdc "$CAND" -o json | jq -S .spec > cand-spec.json
+    jq --arg n "$DGD" --arg ns "$NS" '{apiVersion: "nvidia.com/v1beta1", kind: "DynamoGraphDeployment",
+      metadata: {name: $n, namespace: $ns}, spec: .}' cand-spec.json > dgd.json
+  fi
+  if [ "${STATIC:-0}" = 1 ]; then  # the same shape without its Planner: static at the Candidate's size
+    jq '.spec.components |= map(select(.type != "planner"))' dgd.json > dgd.tmp && mv dgd.tmp dgd.json
+    log "STATIC=1: Planner component removed"
+  fi
+  jq -S .spec dgd.json > dgd-spec.json
+  if cmp -s cand-spec.json dgd-spec.json; then log "dgd.json spec identical to source $CAND"
+  else diff cand-spec.json dgd-spec.json > dgd-vs-source.diff || true; log "dgd.json differs from source $CAND: dgd-vs-source.diff"; fi
   (setsid nohup "$HERE/monitor.sh" "$DGD" "$OUT/monitor.tsv" > /dev/null 2>&1 < /dev/null & echo $! > monitor.pid)
   k create -f dgd.json && log "dgd $DGD created"
   "$HERE/waitdgd.sh" "$DGD" | tee -a steps.log; log "dgd $DGD ready"
