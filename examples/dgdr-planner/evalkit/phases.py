@@ -2,15 +2,26 @@
 per-minute TTFT p50/p90 and attainment. A request meets the SLA when it completed with TTFT <= ttft
 and per-token ITL <= itl (summarize.py's rule).
 
-python3 phases.py RESULTS.jsonl --ttft 2000 --itl 25 > phases.json"""
+python3 phases.py RESULTS.jsonl --ttft 2000 --itl 25 [--expect N] > phases.json"""
 import argparse, json
 
 ap = argparse.ArgumentParser()
 ap.add_argument("results")
 ap.add_argument("--ttft", type=float, default=2000)
 ap.add_argument("--itl", type=float, default=25)
+ap.add_argument(
+    "--expect", type=int, help="scheduled requests; require one result per id 0..N-1"
+)
 a = ap.parse_args()
 rows = [json.loads(l) for l in open(a.results)]
+if a.expect is not None:
+    ids = [r.get("id") for r in rows]
+    if len(ids) != a.expect or set(ids) != set(range(a.expect)):
+        missing = len(set(range(a.expect)) - set(ids))
+        raise SystemExit(
+            f"incomplete replay: {len(ids)} results, {len(set(ids))} unique ids, "
+            f"{missing} of {a.expect} scheduled requests missing"
+        )
 for r in rows:
     if (
         r.get("itl_ms") is not None

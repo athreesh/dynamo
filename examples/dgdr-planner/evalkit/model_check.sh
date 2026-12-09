@@ -75,10 +75,12 @@ serve)
   cat smoke.jsonl
   kr get dgd "$DGD" -o json > dgd-at-replay.json
   "$HERE/start-replay.sh" "$DGD" "/tmp/$(basename "$TRACE")" replay --model "$MODEL" --tokenizer "$MODEL" | tee -a steps.log
-  log "replay started"; "$HERE/waitreplay.sh" replay | tail -3 | tee -a steps.log
+  log "replay started"; WRC=0; "$HERE/waitreplay.sh" replay > wait.log || WRC=$?; tail -3 wait.log | tee -a steps.log
   for i in 1 2 3; do apiwait; kx e2e-client -- cat /tmp/replay-results.jsonl > results.jsonl && break; done
   kx e2e-client -- tail -5 /tmp/replay-replay.log > replay.log || true
-  python3 "$HERE/phases.py" results.jsonl > phases.json; jq -c .all phases.json
+  [ "$WRC" = 0 ] || { log "replay INCOMPLETE (waitreplay exit $WRC); not scored"; exit 1; }
+  python3 "$HERE/phases.py" results.jsonl --expect "$(wc -l < "$TRACE")" > phases.json || { log "replay INCOMPLETE: $(python3 "$HERE/phases.py" results.jsonl --expect "$(wc -l < "$TRACE")" 2>&1 | tail -1)"; exit 1; }
+  jq -c .all phases.json
   kr get dgd "$DGD" -o json > dgd-after-replay.json
   # Spec and Ready GPU Pods over the replay window, from monitor.tsv (endpoints alone miss changes).
   t0=$(grep "replay started" steps.log | tail -1 | cut -d" " -f1)

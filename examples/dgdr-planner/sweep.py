@@ -220,6 +220,11 @@ def candidate_summary(c):
     }
 
 
+TRANSIENT = re.compile(
+    r"connection to the server .* was refused|failed to download openapi|connection refused|i/o timeout"
+)
+
+
 def run_cell(cell, a, search):
     out = os.path.join(a.dir, "cells", cell["id"] + ".json")
     if os.path.exists(out):
@@ -259,6 +264,10 @@ def run_cell(cell, a, search):
     kubectl("delete", "dgdr", name, "--ignore-not-found", "--wait=true", check=False)
     r = kubectl("create", "-f", "-", stdin=body, check=False)
     if r.returncode:
+        if TRANSIENT.search(
+            r.stderr
+        ):  # API server unreachable: not an admission verdict
+            raise RuntimeError(r.stderr.strip()[:500])
         rec["request"] = {"ok": False, "reason": "admission: " + r.stderr.strip()[:500]}
         return finish(out, rec)
     deadline = time.time() + a.timeout
@@ -360,6 +369,11 @@ def run(a):
                 res = fut.result()
             except Exception as e:  # recorded, never fatal to the sweep
                 res = f"error: {e}"
+                # Kept apart from cells/ so the next `run` retries the cell.
+                edir = os.path.join(a.dir, "errors")
+                os.makedirs(edir, exist_ok=True)
+                with open(os.path.join(edir, c["id"] + ".txt"), "w") as f:
+                    f.write(str(e))
             print(
                 f"{time.strftime('%T')} {c['id']} {c['sku']:<20} {c['recipe']}: {res}",
                 flush=True,
@@ -378,6 +392,10 @@ def matrix(a):
 
     def cell_text(c, rec):
         if rec is None:
+            err = os.path.join(a.dir, "errors", c["id"] + ".txt")
+            if os.path.exists(err):
+                reason = open(err).read().strip().splitlines()[-1][:120]
+                return ["not run: " + reason] + [""] * 6
             return ["not run"] + [""] * 6
         req = rec["request"]
         if not req["ok"]:
