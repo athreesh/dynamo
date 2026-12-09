@@ -54,9 +54,10 @@ def _dgd(generation=4, pacing="planner", phase="InProgress"):
 class FakeAdapterAPI:
     """Serves a sequence of DGD reads and fails the first ``conflicts`` CAS writes."""
 
-    def __init__(self, deployments, conflicts=0):
+    def __init__(self, deployments, conflicts=0, status=422):
         self.deployments = list(deployments)
         self.conflicts = conflicts
+        self.status = status
         self.adapter_reads = 0
         self.patches = []
 
@@ -72,7 +73,7 @@ class FakeAdapterAPI:
     def patch_scaling_adapter_annotation(self, name, service, key, value, *, adapter):
         if self.conflicts:
             self.conflicts -= 1
-            raise ApiException(status=409)
+            raise ApiException(status=self.status)
         self.patches.append((service, key, json.loads(value), adapter))
 
 
@@ -114,9 +115,14 @@ def test_publish_writes_the_decision_bound_to_the_read_generation():
     assert adapter == {"metadata": {"resourceVersion": "1"}}
 
 
-def test_cas_conflict_retries_against_a_fresh_read_and_generation():
+@pytest.mark.parametrize(
+    "status", [422, 409], ids=["failed-resourceVersion-test", "conflict"]
+)
+def test_cas_conflict_retries_against_a_fresh_read_and_generation(status):
     # The DGD is edited between attempts: the retry binds to the new generation.
-    api = FakeAdapterAPI([_dgd(generation=4), _dgd(generation=5)], conflicts=1)
+    api = FakeAdapterAPI(
+        [_dgd(generation=4), _dgd(generation=5)], conflicts=1, status=status
+    )
     published = publish_rollout_floors(
         api, "graph", {"decode": 8}, 180, "planner-a", now=lambda: NOW
     )
@@ -125,6 +131,13 @@ def test_cas_conflict_retries_against_a_fresh_read_and_generation():
     _, _, payload, adapter = api.patches[0]
     assert payload["dgdGeneration"] == 5
     assert adapter["metadata"]["resourceVersion"] == "2"
+
+
+def test_other_api_errors_are_not_retried():
+    api = FakeAdapterAPI([_dgd()], conflicts=1, status=403)
+    with pytest.raises(ApiException):
+        publish_rollout_floors(api, "graph", {"decode": 8}, 180, "planner-a")
+    assert api.adapter_reads == 1
 
 
 def test_cas_conflicts_exhaust_and_raise():
