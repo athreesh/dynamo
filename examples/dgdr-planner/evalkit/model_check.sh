@@ -8,18 +8,23 @@
 #   model_check.sh serve   OUT DGD MODEL LONG_TOKENS TRACE.jsonl
 #       smoke (incl. a LONG_TOKENS prompt) and a replay of TRACE from the client Pod; phases.json
 #   model_check.sh down    OUT DGD               delete, wait for no Pods, GPU-h from monitor.tsv
+#   model_check.sh served  OUT MODEL SEARCH.yaml TRACE_SUBPATH
+#       simulate the shape actually served during the replay (dgd-at-replay.json without its
+#       Planner) as a Request baseline on the same trace; writes served-sim.json, whose
+#       status.metrics pred_vs_measured.py reads like a Candidate's
 #
 # Needs evalkit/env.sh (kubeconfig, context, namespace) and a client Pod (client.yaml).
 set -euo pipefail
 HERE=$(cd "$(dirname "$0")" && pwd); EX=$(dirname "$HERE")
 source "$HERE/env.sh"
-step=$1; OUT=$2; shift 2; mkdir -p "$OUT"; cd "$OUT"
+step=$1; OUT=$2; shift 2; ORIG=$PWD; mkdir -p "$OUT"; cd "$OUT"
+abs() { case $1 in /*|"") echo "$1" ;; *) echo "$ORIG/$1" ;; esac; }
 ts() { date -u +%FT%TZ; }
 log() { echo "$(ts) $*" | tee -a steps.log; }
 
 case $step in
 request)
-  MODEL=$1 SEARCH=$2 TRACE=$3 RECIPE=${4:-} THETA=${5:-}
+  MODEL=$1 SEARCH=$(abs "$2") TRACE=$3 RECIPE=$(abs "${4:-}") THETA=${5:-}
   NAME=$(basename "$OUT" | tr '[:upper:]_.' '[:lower:]--')
   python3 - "$SEARCH" "$MODEL" "$TRACE" "$NAME" "$EX/env/aws-dev-02/planner.json" > search.yaml <<'PY'
 import json, sys, yaml
@@ -61,18 +66,23 @@ deploy)
   "$HERE/waitdgd.sh" "$DGD" | tee -a steps.log; log "dgd $DGD ready"
   k get pods -o wide -l "nvidia.com/dynamo-graph-deployment-name=$DGD" > pods.txt ;;
 serve)
-  DGD=$1 MODEL=$2 LONG=$3 TRACE=$4
+  DGD=$1 MODEL=$2 LONG=$3 TRACE=$(abs "$4")
   k get pod e2e-client >/dev/null 2>&1 || { k create -f "$HERE/client.yaml"; k wait pod/e2e-client --for=condition=Ready --timeout=10m; }
   for f in "$HERE/smoke.py" "$HERE/replay.py" "$TRACE"; do "$HERE/put.sh" "$f" "/tmp/$(basename "$f")"; done
   SVC=$(k get svc -l nvidia.com/dynamo-graph-deployment-name=$DGD -o json | jq -r '.items[] | select(.metadata.name|test("frontend")) | .metadata.name' | head -1)
   log "smoke via $SVC"
   kx e2e-client -- python3 /tmp/smoke.py "http://$SVC:8000" "$MODEL" "$LONG" > smoke.jsonl 2> smoke.err || log "smoke exit $?"
   cat smoke.jsonl
+  k get dgd "$DGD" -o json > dgd-at-replay.json
   "$HERE/start-replay.sh" "$DGD" "/tmp/$(basename "$TRACE")" replay --model "$MODEL" --tokenizer "$MODEL" | tee -a steps.log
   log "replay started"; "$HERE/waitreplay.sh" replay | tail -3 | tee -a steps.log
   kx e2e-client -- cat /tmp/replay-results.jsonl > results.jsonl
   kx e2e-client -- tail -5 /tmp/replay-replay.log > replay.log || true
   python3 "$HERE/phases.py" results.jsonl > phases.json; jq -c .all phases.json
+  k get dgd "$DGD" -o json > dgd-after-replay.json
+  shape() { jq -c '[.spec.components[] | select(.type!="frontend" and .type!="planner") | {type, replicas}]' "$1"; }
+  [ "$(shape dgd-at-replay.json)" = "$(shape dgd-after-replay.json)" ] && log "shape constant during replay: $(shape dgd-at-replay.json)" \
+    || log "shape CHANGED during replay: $(shape dgd-at-replay.json) -> $(shape dgd-after-replay.json)"
   k logs -l "nvidia.com/dynamo-graph-deployment-name=$DGD,nvidia.com/dynamo-component-type=planner" --tail=-1 > planner.log 2>&1 || true
   grep -a "readiness=" planner.log | head -5 | tee planner-seed.txt || true ;;
 down)
@@ -81,5 +91,28 @@ down)
   for i in $(seq 60); do [ -z "$(k get pods -l nvidia.com/dynamo-graph-deployment-name=$DGD -o name)" ] && break; sleep 5; done
   log "no pods for $DGD"; sleep 20; kill "$(cat monitor.pid)" 2>/dev/null || true
   python3 "$HERE/gpuhours.py" monitor.tsv | tee gpuh.txt ;;
+served)
+  MODEL=$1 SEARCH=$(abs "$2") TRACE=$3
+  jq '{apiVersion, kind, metadata: {name: .metadata.name}, spec: (.spec | .components |= map(select(.type != "planner")))}' \
+    dgd-at-replay.json > served-recipe.json
+  NAME=$(basename "$OUT" | tr '[:upper:]_.' '[:lower:]--')-served
+  python3 - "$SEARCH" "$MODEL" "$TRACE" > served-search.yaml <<'PY'
+import sys, yaml
+s = yaml.safe_load(open(sys.argv[1]))
+s["spec"]["model"]["name"] = sys.argv[2]
+s["spec"]["workload"]["trace"]["source"]["persistentVolumeClaim"]["subPath"] = sys.argv[3]
+s["spec"]["aisim"]["inputOverrides"].get("engine", {}).pop("context_length", None)
+print(yaml.safe_dump(s))
+PY
+  python3 -c 'import json,yaml,sys; yaml.safe_dump(json.load(open("served-recipe.json")), sys.stdout)' > served-recipe.yaml
+  python3 "$EX/baseline_request.py" served-search.yaml served-recipe.yaml --name "$NAME" --baseline-name served > served-request.yaml
+  k delete dgdr "$NAME" --ignore-not-found --wait=true >/dev/null; k create -f served-request.yaml
+  for i in $(seq 120); do
+    run=$(k get dgdrrun -o json | jq -c --arg n "$NAME" '[.items[] | select(any(.metadata.ownerReferences[]?; .name == $n))][0] // empty')
+    phase=$(echo "${run:-{\}}" | jq -r '.status.phase // empty')
+    [ "$phase" = Succeeded ] || [ "$phase" = Failed ] && break; sleep 15; done
+  echo "$run" | jq '{metadata: {name: "served"}, status: {metrics: .status.baseline.metrics}}' > served-sim.json
+  log "served simulation phase=$phase"; jq -c '.status.metrics | {usedGpus, completed_requests, goodput_completed_requests, median_ttft_ms, p90_ttft_ms, median_itl_ms, p90_itl_ms}' served-sim.json
+  k delete dgdr "$NAME" --wait=false ;;
 *) echo "unknown step $step" >&2; exit 2 ;;
 esac
