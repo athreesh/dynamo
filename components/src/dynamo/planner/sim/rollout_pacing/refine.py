@@ -148,8 +148,15 @@ def run(
     return len(todo)
 
 
-def refined_verdicts(out: Path) -> pd.DataFrame:
-    """Discovery verdicts for refined shapes, with B re-chosen over both grids."""
+def refined_verdicts(
+    out: Path, criteria: tuple[str, ...] = ("time", "sla")
+) -> pd.DataFrame:
+    """Discovery verdicts for refined shapes, with B re-chosen over both grids.
+
+    A row survives only if both its discovery and refined verdicts are wins on
+    one of ``criteria`` (S006, S007): GPU-only rows on a shape refined for a
+    time win do not count unless ``gpu`` is in ``criteria``.
+    """
     agg = aggregate(load_runs(out))
     files = sorted((out / "runs_refine").glob("*.csv"))
     if not files:
@@ -179,7 +186,7 @@ def refined_verdicts(out: Path) -> pd.DataFrame:
                     b_gpu_h=b.surge_gpu_h, c_gpu_h=c.surge_gpu_h,
                     refined_verdict=c_beats_b(c, b, sla),
                     # S006: a win survives only if it was a win in discovery too.
-                    survives=bool(row.c_beats_b) and bool(c_beats_b(c, b, sla)),
+                    survives=row.c_beats_b in criteria and c_beats_b(c, b, sla) in criteria,
                     dominated_by_union=dominated_by_static(c, statics, sla),
                     completion_gain_pct=100 * (b.completion_min - c.completion_min) / b.completion_min,
                     gpu_gain_pct=100 * (b.surge_gpu_h - c.surge_gpu_h) / b.surge_gpu_h if b.surge_gpu_h > 0 else 0.0,

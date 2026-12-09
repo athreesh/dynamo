@@ -135,3 +135,36 @@ def test_s006_refined_win_counts_only_if_it_also_won_in_discovery(
     star = rv.loc[("raw", "C*")]
     assert star.survives and star.refined_verdict == "time"
     assert bool(default.dominated_by_union)  # S u=0 s=1 is faster at the same GPU-h
+
+
+def test_s007_gpu_only_rows_do_not_survive_a_time_and_sla_refinement(
+    tmp_path, monkeypatch
+):
+    from dynamo.planner.sim.rollout_pacing import refine
+
+    monkeypatch.setattr(
+        refine, "FULL", dataclasses.replace(refine.FULL, seeds=(0,), start_hours=(0,))
+    )
+
+    def arm(name, completion, gpu_h):
+        return dict(arm=name, sla_min=0.0, completion_min=completion, surge_gpu_h=gpu_h)
+
+    # C* wins on time (so the shape is refined); C-default only wins on GPU-h.
+    _write_runs(
+        tmp_path / "runs",
+        [
+            arm("S u=0 s=1", 20, 1.0),
+            arm("C u=25% s=25% cap=desired", 20, 0.5),
+            arm("C u=100% s=100% cap=desired", 10, 1.0),
+            arm("C u=100% s=100% cap=spec", 10, 1.0),
+        ],
+    )
+    _write_runs(tmp_path / "runs_refine", [arm("F u=1 s=1", 20, 1.0)])
+    rv = refine.refined_verdicts(tmp_path).set_index(["metric", "c_label"])
+    assert rv.loc[("raw", "C-default")].refined_verdict == "gpu"
+    assert not rv.loc[("raw", "C-default")].survives
+    assert rv.loc[("raw", "C*")].survives
+    with_gpu = refine.refined_verdicts(tmp_path, ("time", "gpu", "sla")).set_index(
+        ["metric", "c_label"]
+    )
+    assert with_gpu.loc[("raw", "C-default")].survives

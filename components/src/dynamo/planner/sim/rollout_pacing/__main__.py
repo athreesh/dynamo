@@ -49,7 +49,7 @@ def main(argv: list[str] | None = None) -> int:
         sweep.run(sweep.QUICK if args.quick else sweep.FULL, args.out, args.workers)
     if args.refine:
         refine.run(args.out, args.workers, tuple(args.criteria.split(",")))
-        rv = refine.refined_verdicts(args.out)
+        rv = refine.refined_verdicts(args.out, tuple(args.criteria.split(",")))
         dest = args.out / "report" / "refined_verdicts.csv"
         dest.parent.mkdir(parents=True, exist_ok=True)
         rv.to_csv(dest, index=False)
