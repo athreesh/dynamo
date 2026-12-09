@@ -89,22 +89,24 @@ def publish_rollout_floors(
     api: ScalingAdapterAPI,
     graph_deployment_name: str,
     floors: Mapping[str, int],
+    generation: int,
     interval_s: float,
     writer: str,
     now: Callable[[], datetime] = lambda: datetime.now(timezone.utc),
 ) -> list[str]:
     """Write a decision to each named component's DGDSA; return those written.
 
-    Each attempt rereads the DGD so a decision is always bound to the
-    generation it was computed against. A CAS conflict (409, or 422 when the
-    resourceVersion test fails) retries with a fresh read; a DGD edit that ends the paced rollout stops publishing.
+    ``floors`` were computed against DGD ``generation``, and every decision is
+    bound to it. Each attempt rereads the DGD and stops publishing if the
+    generation changed or the paced rollout ended, since a floor computed for
+    one spec must never be relabeled for another. A CAS conflict (409, or 422
+    when the resourceVersion test fails) retries with a fresh adapter read.
     """
     published: list[str] = []
     for component, floor in floors.items():
         for attempt in range(CAS_ATTEMPTS):
             deployment = api.get_graph_deployment(graph_deployment_name)
-            generation = paced_rollout_generation(deployment)
-            if generation is None:
+            if paced_rollout_generation(deployment) != generation:
                 return published
             adapter = api.get_service_scaling_adapter(graph_deployment_name, component)
             payload = decision_payload(floor, generation, now(), interval_s, writer)

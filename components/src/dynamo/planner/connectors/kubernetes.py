@@ -1470,7 +1470,8 @@ class KubernetesConnector(PlannerConnector):
         rolling update is InProgress.
         """
         deployment = self.kube_api.get_graph_deployment(self.graph_deployment_name)
-        if paced_rollout_generation(deployment) is None:
+        generation = paced_rollout_generation(deployment)
+        if generation is None:
             return []
         floors: dict[str, int] = {}
         for target in target_replicas:
@@ -1485,6 +1486,7 @@ class KubernetesConnector(PlannerConnector):
             self.kube_api,
             self.graph_deployment_name,
             floors,
+            generation,
             interval_s,
             self._rollout_writer_id,
         )
