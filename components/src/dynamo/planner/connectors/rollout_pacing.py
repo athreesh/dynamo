@@ -26,6 +26,8 @@ ROLLOUT_PACING_DECISION_ANNOTATION = "nvidia.com/rollout-pacing-decision"
 # A decision outlives two missed Planner intervals before the operator ignores it.
 DECISION_LIFETIME_INTERVALS = 3
 CAS_ATTEMPTS = 3
+# A failed JSON-patch resourceVersion test is 422; an optimistic-lock conflict is 409.
+CAS_CONFLICT_STATUSES = frozenset({409, 422})
 
 logger = logging.getLogger(__name__)
 
@@ -94,8 +96,8 @@ def publish_rollout_floors(
     """Write a decision to each named component's DGDSA; return those written.
 
     Each attempt rereads the DGD so a decision is always bound to the
-    generation it was computed against. A 409 from the CAS retries with a
-    fresh read; a DGD edit that ends the paced rollout stops publishing.
+    generation it was computed against. A CAS conflict (409, or 422 when the
+    resourceVersion test fails) retries with a fresh read; a DGD edit that ends the paced rollout stops publishing.
     """
     published: list[str] = []
     for component, floor in floors.items():
@@ -115,7 +117,7 @@ def publish_rollout_floors(
                     adapter=adapter,
                 )
             except ApiException as error:
-                if error.status == 409 and attempt < CAS_ATTEMPTS - 1:
+                if error.status in CAS_CONFLICT_STATUSES and attempt < CAS_ATTEMPTS - 1:
                     continue
                 raise
             logger.info(
