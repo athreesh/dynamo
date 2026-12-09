@@ -78,6 +78,9 @@ class Fleet:
             if r.state == READY and (gen is None or r.gen == gen)
         )
 
+    def starting(self, gen: str) -> int:
+        return sum(1 for r in self.replicas if r.gen == gen and r.state == STARTING)
+
     def scale(self, gen: str, target: int, now: float) -> None:
         live = self._live(gen)
         if len(live) < target:
@@ -130,6 +133,7 @@ class Sample:
     static_min_available: int
     floor_limited: bool
     targets_changed: bool
+    new_starting: int = 0
 
 
 @dataclass
@@ -195,6 +199,7 @@ def run_rollout(
                 static_min_available=res.static_min_available,
                 floor_limited=res.floor_limited,
                 targets_changed=targets != prev,
+                new_starting=fleet.starting("new"),
             )
         )
         prev = targets
