@@ -219,6 +219,20 @@ def _prepare_series(out: Path, trace: TraceSpec, n: int, seed: int) -> str:
     return f"{trace.name}_n{n}_s{seed}"
 
 
+def single_threaded_blas() -> None:
+    """Pool initializer: one BLAS thread per worker process.
+
+    Without it every worker's BLAS spawns a thread per core; 16 workers on a
+    32-core host reached a load average of 75 before any series finished.
+    threadpoolctl comes with scikit-learn, a pmdarima dependency.
+    """
+    try:
+        from threadpoolctl import threadpool_limits
+    except ImportError:
+        return
+    threadpool_limits(1)
+
+
 def run(grid: Grid, out: Path, workers: int, log=print) -> int:
     """Run every task in ``grid``; return the number of tasks run now."""
     out.mkdir(parents=True, exist_ok=True)
@@ -230,7 +244,9 @@ def run(grid: Grid, out: Path, workers: int, log=print) -> int:
         key=lambda k: (k[0].name, k[1], k[2]),
     )
     log(f"{len(todo)} tasks to run, {len(keys)} forecast series, {workers} workers")
-    with ProcessPoolExecutor(max_workers=workers) as pool:
+    with ProcessPoolExecutor(
+        max_workers=workers, initializer=single_threaded_blas
+    ) as pool:
         for i, f in enumerate(
             as_completed([pool.submit(_prepare_series, out, *k) for k in keys]), 1
         ):

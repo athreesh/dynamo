@@ -50,8 +50,7 @@ def main(argv: list[str] | None = None) -> int:
         rv.to_csv(dest, index=False)
         print(f"refined_verdicts: {dest}")
         print(
-            rv.assign(survives=rv.refined_verdict != "")
-            .groupby(["metric", "c_label"])
+            rv.groupby(["metric", "c_label"])
             .agg(shapes=("survives", "size"), surviving_wins=("survives", "sum"))
             .to_string()
         )

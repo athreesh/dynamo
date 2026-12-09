@@ -22,8 +22,27 @@ import pandas as pd
 
 from .engine import Arm, baseline, simulate
 from .fleet import FleetConfig
-from .report import METRICS, SHAPE, aggregate, best, c_beats_b, load_runs, verdicts
-from .sweep import FIELDS, FULL, TICK_S, WINDOW_S, Task, _series, gpu_cap, series_for
+from .report import (
+    METRICS,
+    SHAPE,
+    aggregate,
+    best,
+    c_beats_b,
+    dominated_by_static,
+    load_runs,
+    verdicts,
+)
+from .sweep import (
+    FIELDS,
+    FULL,
+    TICK_S,
+    WINDOW_S,
+    Task,
+    _series,
+    gpu_cap,
+    series_for,
+    single_threaded_blas,
+)
 from .traces import DAY_S
 
 SURGE_FINE = [str(i) for i in range(9)] + ["10%", "25%", "50%", "100%"]
@@ -109,7 +128,9 @@ def run(out: Path, workers: int, log=print) -> int:
     log(
         f"{len(shapes)} winning shapes, {len(todo)} refinement tasks, {workers} workers"
     )
-    with ProcessPoolExecutor(max_workers=workers) as pool:
+    with ProcessPoolExecutor(
+        max_workers=workers, initializer=single_threaded_blas
+    ) as pool:
         futures = [pool.submit(_run, t, out, FULL.start_hours) for t in todo]
         for i, f in enumerate(as_completed(futures), 1):
             f.result()
@@ -148,6 +169,9 @@ def refined_verdicts(out: Path) -> pd.DataFrame:
                     b_completion=b.completion_min, c_completion=c.completion_min,
                     b_gpu_h=b.surge_gpu_h, c_gpu_h=c.surge_gpu_h,
                     refined_verdict=c_beats_b(c, b, sla),
+                    # S006: a win survives only if it was a win in discovery too.
+                    survives=bool(row.c_beats_b) and bool(c_beats_b(c, b, sla)),
+                    dominated_by_union=dominated_by_static(c, statics, sla),
                     completion_gain_pct=100 * (b.completion_min - c.completion_min) / b.completion_min,
                     gpu_gain_pct=100 * (b.surge_gpu_h - c.surge_gpu_h) / b.surge_gpu_h if b.surge_gpu_h > 0 else 0.0,
                 )

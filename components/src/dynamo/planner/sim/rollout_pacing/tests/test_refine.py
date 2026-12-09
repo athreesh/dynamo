@@ -1,7 +1,9 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""Dense static refinement (decision D012, adversary finding S005)."""
+"""Dense static refinement (decision D012, adversary findings S005 and S006)."""
+
+import dataclasses
 
 import numpy as np
 import pandas as pd
@@ -86,3 +88,49 @@ def test_winning_shapes_selects_only_c_star_and_default_wins():
     )
     shapes = winning_shapes(v)
     assert len(shapes) == 1 and shapes.iloc[0].replicas == 8
+
+
+def _write_runs(directory, rows):
+    directory.mkdir(parents=True, exist_ok=True)
+    base = dict(
+        trace="diurnal-r3", replicas=8, seed=0, startup_min=5.0, headroom="1", utilization=0.8,
+        start_h=0, baseline_sla_min=0.0, induced_sla_min=0.0, completed=1, stall_min=0.0,
+        floor_limited_min=0.0, peak_gpus=10, gpu_cap=11,
+    )  # fmt: skip
+    pd.DataFrame([{**base, **r} for r in rows]).to_csv(directory / "x.csv", index=False)
+
+
+def test_s006_refined_win_counts_only_if_it_also_won_in_discovery(
+    tmp_path, monkeypatch
+):
+    from dynamo.planner.sim.rollout_pacing import refine
+
+    # One trial per shape keeps the fixture small.
+    monkeypatch.setattr(
+        refine, "FULL", dataclasses.replace(refine.FULL, seeds=(0,), start_hours=(0,))
+    )
+
+    def arm(name, completion, gpu_h):
+        return dict(arm=name, sla_min=0.0, completion_min=completion, surge_gpu_h=gpu_h)
+
+    # Discovery: C-default (30 min, 1.0 GPU-h) loses to B "S u=0 s=1" (20 min, 1.0 GPU-h) on time.
+    # C* wins on time (10 min) so the shape gets refined.
+    _write_runs(
+        tmp_path / "runs",
+        [
+            arm("S u=0 s=1", 20, 1.0),
+            arm("S u=25% s=25%", 25, 2.0),
+            arm("C u=25% s=25% cap=desired", 30, 1.0),
+            arm("C u=100% s=100% cap=desired", 10, 1.0),
+            arm("C u=100% s=100% cap=spec", 10, 1.0),
+        ],
+    )
+    # Refinement finds a faster static (15 min) that spends more GPU-h (3.0).
+    _write_runs(tmp_path / "runs_refine", [arm("F u=3 s=8", 15, 3.0)])
+    rv = refine.refined_verdicts(tmp_path).set_index(["metric", "c_label"])
+    default = rv.loc[("raw", "C-default")]
+    assert default.refined_verdict == "gpu"  # beats the new B on GPU-h...
+    assert not default.survives  # ...but it lost in discovery, so it does not count
+    star = rv.loc[("raw", "C*")]
+    assert star.survives and star.refined_verdict == "time"
+    assert bool(default.dominated_by_union)  # S u=0 s=1 is faster at the same GPU-h
