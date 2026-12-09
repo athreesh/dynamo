@@ -1,0 +1,129 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+"""Publish Planner's availability floor for operator-paced rolling updates.
+
+While a DGD opted into ``nvidia.com/rollout-pacing: planner`` has a rolling
+update in progress, Planner writes ``minServing`` for each scaled worker
+component to that component's DGDSA. The operator keeps at least
+``min(minServing, desired)`` replicas available while it replaces old ones,
+and falls back to its static floor when the decision is stale, expired, or
+for another DGD generation. Writes are compare-and-swap on the DGDSA's
+``resourceVersion``, as with the writer fence.
+"""
+
+import json
+import logging
+from collections.abc import Callable, Mapping
+from datetime import datetime, timedelta, timezone
+from typing import Protocol
+
+from kubernetes.client import ApiException
+
+ROLLOUT_PACING_ANNOTATION = "nvidia.com/rollout-pacing"
+ROLLOUT_PACING_PLANNER = "planner"
+ROLLOUT_PACING_DECISION_ANNOTATION = "nvidia.com/rollout-pacing-decision"
+# A decision outlives two missed Planner intervals before the operator ignores it.
+DECISION_LIFETIME_INTERVALS = 3
+CAS_ATTEMPTS = 3
+
+logger = logging.getLogger(__name__)
+
+
+class ScalingAdapterAPI(Protocol):
+    def get_graph_deployment(self, graph_deployment_name: str) -> dict:
+        ...
+
+    def get_service_scaling_adapter(
+        self, graph_deployment_name: str, service_name: str
+    ) -> dict:
+        ...
+
+    def patch_scaling_adapter_annotation(
+        self,
+        graph_deployment_name: str,
+        service_name: str,
+        key: str,
+        value: str,
+        *,
+        adapter: Mapping,
+    ) -> None:
+        ...
+
+
+def paced_rollout_generation(deployment: Mapping) -> int | None:
+    """Return the DGD generation a decision binds to, or None when Planner
+    must not publish: the DGD has not opted in or no rollout is InProgress."""
+    metadata = deployment.get("metadata") or {}
+    annotations = metadata.get("annotations") or {}
+    if annotations.get(ROLLOUT_PACING_ANNOTATION) != ROLLOUT_PACING_PLANNER:
+        return None
+    rolling = (deployment.get("status") or {}).get("rollingUpdate") or {}
+    if rolling.get("phase") != "InProgress":
+        return None
+    generation = metadata.get("generation")
+    return generation if isinstance(generation, int) else None
+
+
+def decision_payload(
+    min_serving: int, generation: int, now: datetime, interval_s: float, writer: str
+) -> str:
+    """Serialize one decision as the operator's rolloutPacingDecision JSON."""
+    expires = now + timedelta(seconds=DECISION_LIFETIME_INTERVALS * interval_s)
+    return json.dumps(
+        {
+            "minServing": int(min_serving),
+            "dgdGeneration": generation,
+            "expiresAt": expires.astimezone(timezone.utc).strftime(
+                "%Y-%m-%dT%H:%M:%SZ"
+            ),
+            "writer": writer,
+        },
+        separators=(",", ":"),
+    )
+
+
+def publish_rollout_floors(
+    api: ScalingAdapterAPI,
+    graph_deployment_name: str,
+    floors: Mapping[str, int],
+    interval_s: float,
+    writer: str,
+    now: Callable[[], datetime] = lambda: datetime.now(timezone.utc),
+) -> list[str]:
+    """Write a decision to each named component's DGDSA; return those written.
+
+    Each attempt rereads the DGD so a decision is always bound to the
+    generation it was computed against. A 409 from the CAS retries with a
+    fresh read; a DGD edit that ends the paced rollout stops publishing.
+    """
+    published: list[str] = []
+    for component, floor in floors.items():
+        for attempt in range(CAS_ATTEMPTS):
+            deployment = api.get_graph_deployment(graph_deployment_name)
+            generation = paced_rollout_generation(deployment)
+            if generation is None:
+                return published
+            adapter = api.get_service_scaling_adapter(graph_deployment_name, component)
+            payload = decision_payload(floor, generation, now(), interval_s, writer)
+            try:
+                api.patch_scaling_adapter_annotation(
+                    graph_deployment_name,
+                    component,
+                    ROLLOUT_PACING_DECISION_ANNOTATION,
+                    payload,
+                    adapter=adapter,
+                )
+            except ApiException as error:
+                if error.status == 409 and attempt < CAS_ATTEMPTS - 1:
+                    continue
+                raise
+            logger.info(
+                "Published rollout floor %s for %s at DGD generation %s",
+                floor,
+                component,
+                generation,
+            )
+            published.append(component)
+            break
+    return published

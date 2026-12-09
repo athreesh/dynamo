@@ -222,6 +222,15 @@ class PlannerEnvironmentImpl(PlannerEnvironment):
     async def apply_scaling(
         self, targets: list[TargetReplica], blocking: bool = False
     ) -> None:
+        # Publish the paced-rollout floor first: the operator holds replica
+        # writes during a rollout, but the floor still paces it. Only the
+        # Kubernetes connector publishes, and a failure must not block scaling.
+        publish = getattr(self.controller, "publish_rollout_floors", None)
+        if publish is not None:
+            try:
+                publish(targets, self.config.throughput_adjustment_interval_seconds)
+            except Exception:
+                logger.exception("Failed to publish the rollout pacing floor")
         await self.controller.set_component_replicas(targets, blocking=blocking)
 
     async def apply_batch_drain_limits(
