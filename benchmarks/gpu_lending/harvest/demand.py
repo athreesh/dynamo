@@ -21,8 +21,10 @@ def concurrency(start_s, duration_s, horizon_s=None):
     are counted up to it; the default horizon is the last arrival second, so
     tails after the trace ends are dropped.
     """
-    start_s = np.asarray(start_s, dtype=float)
-    end_s = start_s + np.asarray(duration_s, dtype=float)
+    # Times are rounded to the microsecond first, so float error from large
+    # timestamps cannot push an end that falls on a boundary into the next bin.
+    start_s = np.round(np.asarray(start_s, dtype=float), 6)
+    end_s = np.round(start_s + np.asarray(duration_s, dtype=float), 6)
     first = np.floor(start_s).astype(np.int64)
     last = np.maximum(np.ceil(end_s).astype(np.int64), first + 1)
     if horizon_s is None:

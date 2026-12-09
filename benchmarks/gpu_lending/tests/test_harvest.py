@@ -3,6 +3,7 @@
 
 import numpy as np
 
+from benchmarks.gpu_lending.harvest.cli import load_demand
 from benchmarks.gpu_lending.harvest.controller import HoldController, hold_series
 from benchmarks.gpu_lending.harvest.demand import concurrency, scale_to_pool
 from benchmarks.gpu_lending.harvest.leases import available, lease_runs, productive_seconds, summarize
@@ -22,6 +23,12 @@ def test_zero_length_request_still_counts_once():
 
 def test_request_past_trace_end_is_truncated_at_last_arrival():
     assert concurrency([0.0, 2.5], [10.0, 10.0]).tolist() == [1, 1, 2]
+
+
+def test_fractional_unix_timestamps_ending_on_a_boundary(tmp_path):
+    trace = tmp_path / "trace.csv"
+    trace.write_text("t,prompt,out\n1700000000,0,1\n1700000001.2,0,32\n1700000002.1,0,1\n")
+    assert load_demand(trace, "t", "prompt", "out").tolist() == [1, 1, 1]
 
 
 def test_scale_maps_peak_to_capacity_over_headroom():
