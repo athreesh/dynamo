@@ -23,6 +23,7 @@ import (
 	"maps"
 	"slices"
 	"sort"
+	"time"
 
 	podcontroller "github.com/ai-dynamo/dynamo/deploy/operator/internal/controller/pods"
 
@@ -1565,6 +1566,12 @@ func (r *dgdWorkerRolloutReconciler) buildRollingUpdateContext(
 		retainedOldHashes = nil
 	}
 
+	// Planner pacing reads one clock and deadline for every component of this step.
+	pacingEnabled := rolloutPacingEnabled(dgd)
+	pacingByComponent := make(map[string]dynamo.RolloutPacing)
+	now := time.Now()
+	deadline, hasDeadline := rolloutPacingDeadline(dgd)
+
 	for i := range dgd.Spec.Components {
 		spec := &dgd.Spec.Components[i]
 		componentName := spec.ComponentName
@@ -1602,22 +1609,22 @@ func (r *dgdWorkerRolloutReconciler) buildRollingUpdateContext(
 		default:
 			maxSurge, maxUnavailable = resolveRollingUpdateParams(annotations, desired)
 			minAvailable = desired - maxUnavailable
-
-			newUnavailable := max(int32(0), newState.Spec-newState.Available)
-			// maxScaledDown is the maximum number of old replicas that can be scaled down
-			maxScaledDown := max(int32(0), (oldState.Spec+newState.Spec)-minAvailable-newUnavailable)
-			oldUnhealthy := max(int32(0), oldState.Spec-oldState.Available)
-			// availableSurplus is how many extra available replicas we have above minAvailable (min 0)
-			availableSurplus := max(int32(0), (oldState.Available+newState.Available)-minAvailable)
-			oldTarget = max(int32(0), oldState.Spec-min(maxScaledDown, oldUnhealthy+availableSurplus))
-			if holdOldGeneration {
-				// Keep the old generation at the user's floor while the new one cannot serve.
-				oldTarget = max(int32(0), min(oldState.Spec, minAvailable))
+			if !pacingEnabled {
+				oldTarget, newTarget = rollingStepTargets(desired, maxSurge, minAvailable, oldState, newState, holdOldGeneration)
+				break
 			}
 
-			// Surge budget uses Spec (declared intent) like K8s Deployment controller; scheduler enforces actual resource constraints.
-			scaleUpBudget := max(int32(0), desired+maxSurge-oldState.Spec-newState.Spec)
-			newTarget = min(desired, newState.Spec+scaleUpBudget)
+			// Planner may only raise the floor; record whether it held back old replicas the static floor would remove.
+			decision, found, err := r.readRolloutPacingDecision(ctx, dgd, componentName)
+			if err != nil {
+				return dynamo.RollingUpdateContext{}, err
+			}
+			pacing := resolveRolloutPacingFloor(decision, found, dgd.Generation, deadline, hasDeadline, now, desired, maxUnavailable)
+			minAvailable = pacing.Floor
+			oldTarget, newTarget = rollingStepTargets(desired, maxSurge, minAvailable, oldState, newState, holdOldGeneration)
+			staticOldTarget, _ := rollingStepTargets(desired, maxSurge, pacing.StaticFloor, oldState, newState, holdOldGeneration)
+			pacing.Limited = oldTarget > staticOldTarget
+			pacingByComponent[componentName] = pacing
 		}
 
 		oldWorkerComponentReplicas[componentName] = oldTarget
@@ -1653,6 +1660,7 @@ func (r *dgdWorkerRolloutReconciler) buildRollingUpdateContext(
 		OldWorkerReplicaTargetsByComponent: oldWorkerComponentReplicas,
 		OldWorkerReplicaTargetsByDCD:       oldWorkerDCDReplicas,
 		NewWorkerReplicaTargetsByComponent: newWorkerReplicas,
+		PacingByComponent:                  pacingByComponent,
 	}, nil
 }
 

@@ -29,6 +29,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/ai-dynamo/dynamo/deploy/operator/internal/provideroverride"
 
@@ -250,6 +251,28 @@ type RollingUpdateContext struct {
 
 	// Desired replica targets for the new worker generation, keyed by logical component name.
 	NewWorkerReplicaTargetsByComponent map[string]int32
+
+	// PacingByComponent records the floor each rolling worker component stepped
+	// under, keyed by logical component name. Empty unless the DGD opted into
+	// Planner rollout pacing.
+	PacingByComponent map[string]RolloutPacing
+}
+
+// RolloutPacing records which availability floor paced one component's step.
+type RolloutPacing struct {
+	// Reason is PlannerFloor when a valid Planner decision set the floor, and
+	// otherwise why the static floor applied.
+	Reason string
+	// StaticFloor is desired minus the static maxUnavailable.
+	StaticFloor int32
+	// Floor is the minAvailable the step used.
+	Floor int32
+	// Limited is true when the Planner floor kept more old replicas than the
+	// static floor would have.
+	Limited bool
+	// ExpiresAt is when the applied decision stops being valid; zero when the
+	// static floor applied.
+	ExpiresAt time.Time
 }
 
 // GenerateDynamoComponentsDeployments generates a map of DynamoComponentDeployments from a DynamoGraphConfig.
