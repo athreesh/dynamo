@@ -13,10 +13,14 @@
 #                              GPUs and pick the same devices)
 #      --drop-nixl-telemetry   remove NIXL_TELEMETRY_* env (fixed port per worker; TP>1 ranks
 #                              cannot bind it and their KV transfers fail)
+#      --image=IMAGE           every component's main image (a recipe pinned to a release whose
+#                              frontend needs NATS cannot run on a platform without it)
+#      --rope-theta=THETA      HF_OVERRIDES rope_scaling rewritten as rope_parameters with rope_theta
+#                              (newer vLLM drops rope_theta from the deprecated key; AGENTS.md gotchas)
 # Writes OUT/recipe-v1beta1.json (converted, before any merge), OUT/dgd.json (to deploy) and
 # OUT/recipe.diff (unified diff of the two, also printed).
 #
-# Usage: recipe_to_dgd.sh RECIPE.yaml NAME OUT [--drop-privileged] [--drop-nixl-telemetry]
+# Usage: recipe_to_dgd.sh RECIPE.yaml NAME OUT [--drop-privileged] [--drop-nixl-telemetry] [--image=IMAGE] [--rope-theta=THETA]
 # Env: VCKUBE (default /tmp/vc-aws.kubeconfig), CTX (default dgdr-aws), NS (default dgdr),
 #      PROFILE (default env/aws-dev-02/cluster-profile.yaml next to this script),
 #      PLANNER_IMAGE (default ghcr.io/athreesh/dynamo-planner:fork-9bb446d126)
@@ -89,6 +93,15 @@ for c in d["spec"]["components"]:
         (main.get("securityContext") or {}).pop("privileged", None)
     if "--drop-nixl-telemetry" in sys.argv[1:]:
         main["env"] = [e for e in main.get("env") or [] if not e["name"].startswith("NIXL_TELEMETRY_")]
+    for a in sys.argv[1:]:
+        if a.startswith("--image="):
+            main["image"] = a.split("=", 1)[1]
+        if a.startswith("--rope-theta="):  # deprecated rope_scaling -> rope_parameters
+            for e in main.get("env") or []:
+                if e["name"] == "HF_OVERRIDES" and "rope_scaling" in e.get("value", ""):
+                    o = json.loads(e["value"])
+                    o["rope_parameters"] = {**o.pop("rope_scaling"), "rope_theta": float(a.split("=", 1)[1])}
+                    e["value"] = json.dumps(o, separators=(",", ":"))
 json.dump(d, open("/out/dgd.json", "w"), indent=1, sort_keys=True)
 PY
 diff -u "$OUT/recipe-v1beta1.json" "$OUT/dgd.json" > "$OUT/recipe.diff" || true
