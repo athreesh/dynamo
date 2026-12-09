@@ -69,21 +69,21 @@ serve)
   DGD=$1 MODEL=$2 LONG=$3 TRACE=$(abs "$4")
   k get pod e2e-client >/dev/null 2>&1 || { k create -f "$HERE/client.yaml"; k wait pod/e2e-client --for=condition=Ready --timeout=10m; }
   for f in "$HERE/smoke.py" "$HERE/replay.py" "$TRACE"; do "$HERE/put.sh" "$f" "/tmp/$(basename "$f")"; done
-  SVC=$(k get svc -l nvidia.com/dynamo-graph-deployment-name=$DGD -o json | jq -r '.items[] | select(.metadata.name|test("frontend")) | .metadata.name' | head -1)
+  apiwait; SVC=$(kr get svc -l nvidia.com/dynamo-graph-deployment-name=$DGD -o json | jq -r '.items[] | select(.metadata.name|test("frontend")) | .metadata.name' | head -1)
   log "smoke via $SVC"
   kx e2e-client -- python3 /tmp/smoke.py "http://$SVC:8000" "$MODEL" "$LONG" > smoke.jsonl 2> smoke.err || log "smoke exit $?"
   cat smoke.jsonl
-  k get dgd "$DGD" -o json > dgd-at-replay.json
+  kr get dgd "$DGD" -o json > dgd-at-replay.json
   "$HERE/start-replay.sh" "$DGD" "/tmp/$(basename "$TRACE")" replay --model "$MODEL" --tokenizer "$MODEL" | tee -a steps.log
   log "replay started"; "$HERE/waitreplay.sh" replay | tail -3 | tee -a steps.log
-  kx e2e-client -- cat /tmp/replay-results.jsonl > results.jsonl
+  for i in 1 2 3; do apiwait; kx e2e-client -- cat /tmp/replay-results.jsonl > results.jsonl && break; done
   kx e2e-client -- tail -5 /tmp/replay-replay.log > replay.log || true
   python3 "$HERE/phases.py" results.jsonl > phases.json; jq -c .all phases.json
-  k get dgd "$DGD" -o json > dgd-after-replay.json
+  kr get dgd "$DGD" -o json > dgd-after-replay.json
   shape() { jq -c '[.spec.components[] | select(.type!="frontend" and .type!="planner") | {type, replicas}]' "$1"; }
   [ "$(shape dgd-at-replay.json)" = "$(shape dgd-after-replay.json)" ] && log "shape constant during replay: $(shape dgd-at-replay.json)" \
     || log "shape CHANGED during replay: $(shape dgd-at-replay.json) -> $(shape dgd-after-replay.json)"
-  k logs -l "nvidia.com/dynamo-graph-deployment-name=$DGD,nvidia.com/dynamo-component-type=planner" --tail=-1 > planner.log 2>&1 || true
+  kr logs -l "nvidia.com/dynamo-graph-deployment-name=$DGD,nvidia.com/dynamo-component-type=planner" --tail=-1 > planner.log 2>&1 || true
   grep -a "readiness=" planner.log | head -5 | tee planner-seed.txt || true ;;
 down)
   DGD=$1
