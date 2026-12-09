@@ -4,7 +4,7 @@
 """Parity of the Python stepping port with the operator's Go stepping.
 
 Every expected value below is hand-computed from the Go expressions in
-``dgd_worker_rollout_reconciler.go``; the derivation is in each case's comment.
+``dgd_worker_rollout_reconciler.go`` (and ``dgd_rollout_pacing.go``); the derivation is in each case's comment.
 ``test_go_source_is_pinned`` fails if those expressions change, which means
 the port must be rechecked.
 """
@@ -140,9 +140,13 @@ def test_rollout_complete(desired, old_ready, new_ready, done):
     assert rollout_complete(desired, old_ready, new_ready) is done
 
 
-GO_FILE = Path(__file__).resolve().parents[7] / (
-    "deploy/operator/internal/controller/dgd_worker_rollout_reconciler.go"
-)
+GO_DIR = Path(__file__).resolve().parents[7] / "deploy/operator/internal/controller"
+# The stepping arithmetic lives in the reconciler, or in rollingStepTargets once
+# the Planner floor (dgd_rollout_pacing.go) is present; pin across both.
+GO_FILES = [
+    GO_DIR / "dgd_worker_rollout_reconciler.go",
+    GO_DIR / "dgd_rollout_pacing.go",
+]
 
 # The Go expressions this port reproduces. Whitespace-normalized substring match.
 PINNED_GO = [
@@ -165,13 +169,22 @@ PINNED_GO = [
     "oldGone := oldComponent == nil || oldComponent.readyReplicas == 0",
 ]
 
+# The operator's Planner floor, which planner_floor(cap="desired") ports.
+PINNED_FLOOR_GO = [
+    "staticFloor := desired - maxUnavailable",
+    "pacing.Floor = max(staticFloor, min(decision.MinServing, desired))",
+]
+
 
 def _normalize(text: str) -> str:
     return " ".join(text.split())
 
 
-@pytest.mark.skipif(not GO_FILE.exists(), reason="operator source not in this checkout")
+@pytest.mark.skipif(
+    not GO_FILES[0].exists(), reason="operator source not in this checkout"
+)
 def test_go_source_is_pinned():
-    source = _normalize(GO_FILE.read_text())
-    missing = [line for line in PINNED_GO if _normalize(line) not in source]
+    source = _normalize(" ".join(f.read_text() for f in GO_FILES if f.exists()))
+    pinned = PINNED_GO + (PINNED_FLOOR_GO if GO_FILES[1].exists() else [])
+    missing = [line for line in pinned if _normalize(line) not in source]
     assert not missing, f"Go stepping changed; re-port stepping.py. Missing: {missing}"
