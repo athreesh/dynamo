@@ -4,6 +4,7 @@
 #   model_check.sh request OUT MODEL SEARCH.yaml TRACE_SUBPATH [RECIPE [ROPE_THETA]]
 #       Request from SEARCH (model, trace subPath and Planner from planner.json set here) plus the
 #       recipe as baseline when given; waits for the Run; saves run.json, cand-*.json, pick.txt.
+#       TRUST_REMOTE_CODE=1 sets spec.overrides.trustRemoteCode (models with custom code).
 #   model_check.sh deploy  OUT CANDIDATE DGD     export the Candidate unchanged, create, wait Ready
 #   model_check.sh serve   OUT DGD MODEL LONG_TOKENS TRACE.jsonl
 #       smoke (incl. a LONG_TOKENS prompt) and a replay of TRACE from the client Pod; phases.json
@@ -27,13 +28,15 @@ request)
   MODEL=$1 SEARCH=$(abs "$2") TRACE=$3 RECIPE=$(abs "${4:-}") THETA=${5:-}
   NAME=$(basename "$OUT" | tr '[:upper:]_.' '[:lower:]--')
   python3 - "$SEARCH" "$MODEL" "$TRACE" "$NAME" "$EX/env/aws-dev-02/planner.json" > search.yaml <<'PY'
-import json, sys, yaml
+import json, os, sys, yaml
 s = yaml.safe_load(open(sys.argv[1]))
 s["metadata"]["name"] = sys.argv[4]
 s["spec"]["model"]["name"] = sys.argv[2]
 s["spec"]["workload"]["trace"]["source"]["persistentVolumeClaim"]["subPath"] = sys.argv[3]
 s["spec"]["aisim"]["inputOverrides"].get("engine", {}).pop("context_length", None)
 s["spec"]["planner"] = {"config": json.load(open(sys.argv[5]))}
+if os.environ.get("TRUST_REMOTE_CODE") == "1":
+    s["spec"].setdefault("overrides", {})["trustRemoteCode"] = True
 print(yaml.safe_dump(s))
 PY
   if [ -n "$RECIPE" ]; then
@@ -44,11 +47,11 @@ PY
   k delete dgdr "$NAME" --ignore-not-found --wait=true >/dev/null
   k create -f request.yaml && log "request $NAME created"
   for i in $(seq 120); do
-    run=$(k get dgdrrun -o json | jq -c --arg n "$NAME" '[.items[] | select(any(.metadata.ownerReferences[]?; .name == $n))][0] // empty')
+    run=$(kr get dgdrrun -o json | jq -c --arg n "$NAME" '[.items[] | select(any(.metadata.ownerReferences[]?; .name == $n))][0] // empty')
     phase=$(echo "${run:-{\}}" | jq -r '.status.phase // empty')
     [ "$phase" = Succeeded ] || [ "$phase" = Failed ] && break; sleep 15; done
   echo "$run" > run.json; log "run phase=$phase"
-  for c in $(jq -r '.status.candidateRefs[]?.name' run.json); do k get dgdc "$c" -o json > "cand-$c.json"; done
+  for c in $(jq -r '.status.candidateRefs[]?.name' run.json); do kr get dgdc "$c" -o json > "cand-$c.json"; done
   # The skill's rule: drop Candidates under 99% simulated SLA attainment or not Deployable, rank by
   # goodput/GPU; the recipe baseline for comparison.
   { jq -r '"baseline\t\(.status.baseline.metrics.usedGpus // "-")\t\((.status.baseline.metrics.goodput_completed_requests // 0) / (.status.baseline.metrics.completed_requests // 1) * 100 | floor)\t\((.status.baseline.metrics.goodput_output_throughput_tok_s // 0) / (.status.baseline.metrics.usedGpus // 1) | floor)\t-"' run.json
@@ -80,9 +83,12 @@ serve)
   kx e2e-client -- tail -5 /tmp/replay-replay.log > replay.log || true
   python3 "$HERE/phases.py" results.jsonl > phases.json; jq -c .all phases.json
   kr get dgd "$DGD" -o json > dgd-after-replay.json
-  shape() { jq -c '[.spec.components[] | select(.type!="frontend" and .type!="planner") | {type, replicas}]' "$1"; }
-  [ "$(shape dgd-at-replay.json)" = "$(shape dgd-after-replay.json)" ] && log "shape constant during replay: $(shape dgd-at-replay.json)" \
-    || log "shape CHANGED during replay: $(shape dgd-at-replay.json) -> $(shape dgd-after-replay.json)"
+  # Spec and Ready GPU Pods over the replay window, from monitor.tsv (endpoints alone miss changes).
+  t0=$(grep "replay started" steps.log | tail -1 | cut -d" " -f1)
+  t1=$(ts)
+  awk -F'\t' -v a="$t0" -v b="$t1" 'NR>1 && $1>=a && $1<=b {print $2"\t"$4}' "$OUT/monitor.tsv" | sort -u > replay-shapes.tsv
+  if [ "$(wc -l < replay-shapes.tsv)" -le 1 ]; then log "shape constant during replay: $(tr '\t\n' '  ' < replay-shapes.tsv)"
+  else log "shape CHANGED during replay (spec, ready GPU Pods): $(tr '\t\n' ' ;' < replay-shapes.tsv)"; fi
   kr logs -l "nvidia.com/dynamo-graph-deployment-name=$DGD,nvidia.com/dynamo-component-type=planner" --tail=-1 > planner.log 2>&1 || true
   grep -a "readiness=" planner.log | head -5 | tee planner-seed.txt || true ;;
 down)
@@ -108,7 +114,7 @@ PY
   python3 "$EX/baseline_request.py" served-search.yaml served-recipe.yaml --name "$NAME" --baseline-name served > served-request.yaml
   k delete dgdr "$NAME" --ignore-not-found --wait=true >/dev/null; k create -f served-request.yaml
   for i in $(seq 120); do
-    run=$(k get dgdrrun -o json | jq -c --arg n "$NAME" '[.items[] | select(any(.metadata.ownerReferences[]?; .name == $n))][0] // empty')
+    run=$(kr get dgdrrun -o json | jq -c --arg n "$NAME" '[.items[] | select(any(.metadata.ownerReferences[]?; .name == $n))][0] // empty')
     phase=$(echo "${run:-{\}}" | jq -r '.status.phase // empty')
     [ "$phase" = Succeeded ] || [ "$phase" = Failed ] && break; sleep 15; done
   echo "$run" | jq '{metadata: {name: "served"}, status: {metrics: .status.baseline.metrics}}' > served-sim.json
