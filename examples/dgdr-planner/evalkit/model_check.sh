@@ -59,7 +59,12 @@ deploy)
   CAND=$1 DGD=$2
   client_ready
   if [ -f "$ORIG/$CAND" ] || [ -f "$CAND" ]; then  # a rendered DGD file (recipe_to_dgd.sh)
-    F=$(abs "$CAND"); jq --arg n "$DGD" '.metadata.name = $n' "$F" > dgd.json
+    # Rename, and carry selectors on the file's own deployment-name label (recipe podAffinity) along.
+    F=$(abs "$CAND"); jq --arg n "$DGD" '.metadata.name as $o | .metadata.name = $n
+      | .spec |= walk(if type == "object" and .key == "nvidia.com/dynamo-graph-deployment-name" and (.values | type) == "array"
+          then .values |= map(if . == $o then $n else . end) else . end
+        | if type == "object" and (.matchLabels | type) == "object" and .matchLabels["nvidia.com/dynamo-graph-deployment-name"] == $o
+          then .matchLabels["nvidia.com/dynamo-graph-deployment-name"] = $n else . end)' "$F" > dgd.json
     jq -S .spec "$F" > cand-spec.json; log "dgd.json from file $F"
   else
     k get dgdc "$CAND" -o json | jq -S .spec > cand-spec.json

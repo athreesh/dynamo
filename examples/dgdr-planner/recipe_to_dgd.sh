@@ -42,6 +42,7 @@ docs = [d for d in yaml.safe_load_all(open(sys.argv[1])) if d and d.get("kind") 
 if len(docs) != 1:
     sys.exit(f"expected one DynamoGraphDeployment in {sys.argv[1]}, found {len(docs)}")
 d = docs[0]
+open(sys.argv[3] + ".name", "w").write(d["metadata"]["name"])
 d["metadata"] = {"name": sys.argv[2]}
 replicas = {}
 for name, svc in d["spec"]["services"].items():
@@ -57,9 +58,22 @@ trap '"${K[@]}" delete dgd "$CONV" --ignore-not-found --wait=false >/dev/null' E
 "${K[@]}" delete dgd "$CONV" --wait=true >/dev/null
 
 # 2. Back to the recipe's replica counts, under NAME, without server-set fields.
-python3 - "$OUT/converted-raw.json" "$OUT/replicas.json" "$NAME" > "$OUT/recipe-v1beta1.json" <<'PY'
+# Selectors on the recipe's own deployment-name label (podAffinity) follow the rename; a required
+# affinity to a name no Pod carries can never be satisfied.
+python3 - "$OUT/converted-raw.json" "$OUT/replicas.json" "$NAME" "$(cat "$OUT/replicas.json.name")" > "$OUT/recipe-v1beta1.json" <<'PY'
 import json, sys
 d = json.load(open(sys.argv[1])); replicas = json.load(open(sys.argv[2]))
+LABEL, orig = "nvidia.com/dynamo-graph-deployment-name", sys.argv[4]
+def rename(x):
+    if isinstance(x, dict):
+        if x.get("key") == LABEL and isinstance(x.get("values"), list):
+            x["values"] = [sys.argv[3] if v == orig else v for v in x["values"]]
+        if isinstance(x.get("matchLabels"), dict) and x["matchLabels"].get(LABEL) == orig:
+            x["matchLabels"][LABEL] = sys.argv[3]
+        for v in x.values(): rename(v)
+    elif isinstance(x, list):
+        for v in x: rename(v)
+rename(d["spec"])
 d.pop("status", None)
 d["metadata"] = {"name": sys.argv[3], "namespace": d["metadata"]["namespace"]}
 names = set()
