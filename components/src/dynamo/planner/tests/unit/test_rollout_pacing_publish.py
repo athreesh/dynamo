@@ -106,7 +106,7 @@ def test_payload_matches_the_operator_decision():
 def test_publish_writes_the_decision_bound_to_the_read_generation():
     api = FakeAdapterAPI([_dgd(generation=4)])
     published = publish_rollout_floors(
-        api, "graph", {"decode": 8}, 180, "planner-a", now=lambda: NOW
+        api, "graph", {"decode": 8}, 4, 180, "planner-a", now=lambda: NOW
     )
     assert published == ["decode"]
     service, key, payload, adapter = api.patches[0]
@@ -118,38 +118,48 @@ def test_publish_writes_the_decision_bound_to_the_read_generation():
 @pytest.mark.parametrize(
     "status", [422, 409], ids=["failed-resourceVersion-test", "conflict"]
 )
-def test_cas_conflict_retries_against_a_fresh_read_and_generation(status):
-    # The DGD is edited between attempts: the retry binds to the new generation.
-    api = FakeAdapterAPI(
-        [_dgd(generation=4), _dgd(generation=5)], conflicts=1, status=status
-    )
+def test_cas_conflict_retries_against_a_fresh_adapter_read(status):
+    api = FakeAdapterAPI([_dgd(generation=4)], conflicts=1, status=status)
     published = publish_rollout_floors(
-        api, "graph", {"decode": 8}, 180, "planner-a", now=lambda: NOW
+        api, "graph", {"decode": 8}, 4, 180, "planner-a", now=lambda: NOW
     )
     assert published == ["decode"]
     assert api.adapter_reads == 2
     _, _, payload, adapter = api.patches[0]
-    assert payload["dgdGeneration"] == 5
+    assert payload["dgdGeneration"] == 4
     assert adapter["metadata"]["resourceVersion"] == "2"
+
+
+def test_s011_a_dgd_edit_during_a_retry_abandons_the_floor():
+    # The floor was computed for generation 4; after the edit it means nothing.
+    api = FakeAdapterAPI([_dgd(generation=4), _dgd(generation=5)], conflicts=1)
+    assert publish_rollout_floors(api, "graph", {"decode": 8}, 4, 180, "w") == []
+    assert api.patches == []
+
+
+def test_a_floor_for_an_older_generation_is_never_written():
+    api = FakeAdapterAPI([_dgd(generation=5)])
+    assert publish_rollout_floors(api, "graph", {"decode": 8}, 4, 180, "w") == []
+    assert api.adapter_reads == 0
 
 
 def test_other_api_errors_are_not_retried():
     api = FakeAdapterAPI([_dgd()], conflicts=1, status=403)
     with pytest.raises(ApiException):
-        publish_rollout_floors(api, "graph", {"decode": 8}, 180, "planner-a")
+        publish_rollout_floors(api, "graph", {"decode": 8}, 4, 180, "planner-a")
     assert api.adapter_reads == 1
 
 
 def test_cas_conflicts_exhaust_and_raise():
     api = FakeAdapterAPI([_dgd()], conflicts=3)
     with pytest.raises(ApiException):
-        publish_rollout_floors(api, "graph", {"decode": 8}, 180, "planner-a")
+        publish_rollout_floors(api, "graph", {"decode": 8}, 4, 180, "planner-a")
     assert api.patches == []
 
 
 def test_a_rollout_that_ends_during_a_retry_stops_publishing():
     api = FakeAdapterAPI([_dgd(), _dgd(phase="Completed")], conflicts=1)
-    assert publish_rollout_floors(api, "graph", {"decode": 8}, 180, "w") == []
+    assert publish_rollout_floors(api, "graph", {"decode": 8}, 4, 180, "w") == []
     assert api.patches == []
 
 
