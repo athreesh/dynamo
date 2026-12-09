@@ -39,15 +39,19 @@ GPU check.
 | Disagg p50 TTFT 41.5 s instead of 0.42 s | no RDMA: KV over TCP | cluster profile fabric section (EFA: `vpc.amazonaws.com/efa` per GPU, `FI_PROVIDER=efa`) |
 | GPU pods never Ready inside a vcluster 0.32+ | syncer resizes pods in place; the host webhook's ephemeral-storage values never match | pin vcluster 0.31.3 |
 | `component topology is immutable` on a re-fit | agg to disagg (or back) cannot be patched | `refit.py apply --recreate` (outage; ask) |
+| `connection refused` on the next kubectl call after `kubectl cp` or `exec` (aws-dev-02) | the local port-forward to the vcluster drops on exec streams and restarts in 2-5 s | after each exec/cp, wait for `k get --raw /readyz`; copy files with `exec -i ... -- sh -c 'cat > f'` and check an md5 |
 
 ## Planner
 
 | Fact | Measured | What to do |
 |---|---|---|
 | Seeded start | `source=aic readiness=ready` at startup, before any traffic | none; if `fallback_regression`, the seed was dropped (a worker override changed the shape) |
-| Scale-up time per TP4 replica (image cached, weights on FSx) | 277-279 s pending to Ready: about 50 s runtime start, 40 s weight load, 48 s torch.compile, 82 s CUDA graph capture | set the cluster profile `planner.scaleUpLeadSeconds` from your own measurement |
+| Scale-up time per TP4 replica (image cached, weights on FSx) | 250-280 s pending to Ready: about 80 s runtime start, 40 s weight load, 50 s torch.compile, ~70 s FlashInfer JIT build (`trtllm_mnnvl_comm`), 16 s CUDA graphs; compile and JIT caches live in `/home/dynamo/.cache` and are rebuilt by every Pod | set the cluster profile `planner.scaleUpLeadSeconds` from your own measurement |
 | Step load 1x to 3x, SLA TTFT 2 s / ITL 25 ms | Planner (1 to 4 workers): 47.0% of 3x requests in SLA; static 1 worker: 0.12% | the Planner added one replica per startup; a sharp step still misses the SLA while replicas start |
 | Pending replicas | counted as capacity while Pending | keep `max_gpu_budget` at or below schedulable GPUs |
+| Step load 1x to 3x, 900 s (unit 14 run) | Planner (4 to 16 GPUs): 16.8% of 3x requests in SLA; same spec without Planner (8 GPUs): 3.8% | one replica per ~5 min ("Scaling in progress, observing only"); the step outruns startup |
+| One ~115k-token prompt at idle | load Planner scaled 1 to 4 replicas and back to 1 within 20 s | expect it when smoke-testing long context; run that test before relying on replica counts |
+| ModelExpress P2P weights (`--load-format modelexpress`, k8s-service metadata, LIBFABRIC) | 2nd replica weight load 40 s to 6.4 s (16.4 GB/rank in 1.4 s); pod to Ready 4m41s to 4m11s | set `MX_INSTANT_TENSOR=0` or the first replica loads ~50 s slower; needs a per-DGD Service on ports 6555+rank |
 
 ## Re-fit
 

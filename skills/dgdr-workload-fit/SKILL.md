@@ -113,15 +113,22 @@ k get dgdrrun -w                             # Run <name>-<generation>; wait for
 k get dgdrrun <run> -o jsonpath='{.status.baseline}'
 for c in $(k get dgdrrun <run> -o jsonpath='{.status.candidateRefs[*].name}'); do
   k get dgdc $c -o json | jq -c '{name: .metadata.name, gpus: .status.metrics.usedGpus,
+    shape: [.spec.components[] | select(.type != "frontend" and .name != "Planner") |
+      {name, type, replicas, tp: (.podTemplate.spec.containers[0].args as $a |
+        $a[($a | index("--tensor-parallel-size")) + 1])}],
     goodput: .status.metrics.goodput_output_throughput_tok_s, delta: .status.delta,
     valid: ([.status.conditions[]? | select(.type=="Valid")][0].status),
     deployable: ([.status.conditions[]? | select(.type=="Deployable")][0] | {status, reason})}'
 done
 ```
 
-Pick: drop Candidates under the SLA-attainment target; rank by goodput per GPU; keep the recipe
-unless the winner beats it by more than seed noise; prefer a shape the Planner can scale. Report
-to the user the winner's `status.delta` against the recipe in plain words.
+Pick, in order: (1) drop Candidates under the user's SLA-attainment target (ask; 99% if they have
+none); (2) rank by goodput per GPU; (3) treat gaps under ~2% as a tie (seed noise); (4) break a tie
+by preferring a shape the Planner can scale in small steps within `max_gpu_budget` (agg TP4×2
+over TP8×1). The recipe itself is only `status.baseline`, not a deployable Candidate: if it wins,
+say so and deploy the Candidate closest to it. Report the winner's `status.delta` against the
+recipe in plain words; across agg and disagg the delta lists keys present on one side only
+(`prefill_tp` vs `tp`), so describe the shape change rather than reading key by key.
 
 ### 4. Preflight: deploy only `Deployable=True`
 
@@ -139,9 +146,15 @@ k create --dry-run=server -f dgd.json && k create -f dgd.json
 k wait dgd/<dgd> --for=jsonpath='{.status.state}'=successful --timeout=30m
 ```
 
-Check that the DGD spec still equals the Candidate spec (no edits). Then a streaming and a
-non-streaming request through the frontend, and a replay of a slice of the trace from a client
-Pod. Write measured TTFT/ITL/goodput next to the Candidate's simulated metrics.
+Prove "unchanged" on what you sent: `diff <(jq -S .spec dgd.json) <(k get dgdc <c> -o json | jq -S .spec)`
+exits 0. Do not expect the live spec to stay equal: the Planner writes `replicas` of the workers
+it scales, often within seconds of Ready; compare the live spec ignoring those `replicas`.
+Then a streaming and a non-streaming request through the frontend, and a replay of a slice of the
+trace from a client Pod. Write measured TTFT/ITL/goodput next to the Candidate's simulated metrics.
+Select this DGD's Pods with `nvidia.com/dynamo-graph-deployment-name=<dgd>`; component names
+change across a re-fit (`worker` becomes `prefill`/`decode`), and an agg worker is labelled
+`dynamo-component-type=decode`. Stop background helpers by saved PID: `pkill -f <pattern>`
+also matches the shell that runs it.
 
 ### 6. Planner
 
@@ -163,9 +176,15 @@ $R diff <dgd> <candidate>        # show this to the user
 $R apply <dgd> <candidate> --approved <record.json> [--recreate]
 ```
 
-`apply` refuses if the DGD or the Candidate changed since the diff. Without `--recreate` it
-refuses a topology change; with it, it deletes and recreates the DGD (outage). After the rollout,
-measure again as in step 5.
+A component removed or added in the diff (e.g. `- name: worker`, `+ name: decode`; the stderr
+summary lists only components with replicas) means a topology change: say it needs `--recreate`
+and is an outage when you ask for approval, with the GPU count before and after.
+
+`apply` refuses if the DGD or the Candidate changed since the diff, and a Planner scale changes the
+DGD: keep traffic off it while the user decides, and tell them it holds its GPUs meanwhile. The
+re-fit baseline is the live spec, including the replicas the Planner had when you ran `request`.
+Without `--recreate` apply refuses a topology change; with it, it deletes and recreates the DGD
+(outage). After the rollout, measure again as in step 5.
 
 ## Evidence
 

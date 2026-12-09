@@ -9,18 +9,18 @@ FILE=$1; NAME=${2:-$(basename "$FILE")}
 export KUBECONFIG=${VCKUBE:-/tmp/vc-aws.kubeconfig}
 NS=${NS:-dgdr}
 K=(kubectl ${CTX:+--context "$CTX"} -n "$NS")
+U=trace-upload-$$-$RANDOM  # objects this run owns; never touches another run's
 "${K[@]}" get pvc my-traces >/dev/null 2>&1 || "${K[@]}" create -f - <<PVC
 apiVersion: v1
 kind: PersistentVolumeClaim
 metadata: {name: my-traces, namespace: $NS}
 spec: {accessModes: [ReadWriteOnce], resources: {requests: {storage: 1Gi}}}
 PVC
-"${K[@]}" delete configmap/trace-upload pod/trace-upload --ignore-not-found --wait=true >/dev/null
-"${K[@]}" create configmap trace-upload --from-file="$NAME=$FILE"
+"${K[@]}" create configmap "$U" --from-file="$NAME=$FILE"
 "${K[@]}" create -f - <<POD
 apiVersion: v1
 kind: Pod
-metadata: {name: trace-upload, namespace: $NS}
+metadata: {name: $U, namespace: $NS}
 spec:
   restartPolicy: Never
   containers:
@@ -29,9 +29,9 @@ spec:
     command: [sh, -c, "cp /in/$NAME /out/$NAME && ls -l /out/$NAME"]
     volumeMounts: [{name: in, mountPath: /in}, {name: out, mountPath: /out}]
   volumes:
-  - {name: in, configMap: {name: trace-upload}}
+  - {name: in, configMap: {name: $U}}
   - {name: out, persistentVolumeClaim: {claimName: my-traces}}
 POD
-"${K[@]}" wait pod/trace-upload --for=jsonpath='{.status.phase}'=Succeeded --timeout=5m
-"${K[@]}" logs trace-upload
-"${K[@]}" delete configmap/trace-upload pod/trace-upload --wait=false >/dev/null
+"${K[@]}" wait pod/$U --for=jsonpath='{.status.phase}'=Succeeded --timeout=5m
+"${K[@]}" logs "$U"
+"${K[@]}" delete configmap/$U pod/$U --wait=false >/dev/null
