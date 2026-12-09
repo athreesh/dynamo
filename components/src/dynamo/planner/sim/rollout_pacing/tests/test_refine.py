@@ -154,6 +154,7 @@ def test_s007_gpu_only_rows_do_not_survive_a_time_and_sla_refinement(
         tmp_path / "runs",
         [
             arm("S u=0 s=1", 20, 1.0),
+            arm("S u=25% s=25%", 25, 2.0),
             arm("C u=25% s=25% cap=desired", 20, 0.5),
             arm("C u=100% s=100% cap=desired", 10, 1.0),
             arm("C u=100% s=100% cap=spec", 10, 1.0),
