@@ -18,6 +18,7 @@ import copy
 import json
 import logging
 import os
+import uuid
 from collections.abc import Mapping
 from dataclasses import dataclass
 from threading import Lock
@@ -41,6 +42,10 @@ from dynamo.planner.connectors.mdc import (
     is_prefill_card,
     select_entry,
     worker_info_from_mdc,
+)
+from dynamo.planner.connectors.rollout_pacing import (
+    paced_rollout_generation,
+    publish_rollout_floors,
 )
 from dynamo.planner.core.types import WorkerCounts
 from dynamo.planner.errors import (
@@ -126,6 +131,7 @@ class KubernetesConnector(PlannerConnector):
         self._startup_scale_down_targets: dict[str, int] = {}
         self._startup_read_warnings: set[str] = set()
         self._batch_writer_id: str | None = None
+        self._rollout_writer_id = f"planner-{uuid.uuid4().hex[:12]}"
 
     async def async_init(self):
         """No-op asynchronous lifecycle hook."""
@@ -1452,6 +1458,36 @@ class KubernetesConnector(PlannerConnector):
             await self.kube_api.wait_for_graph_deployment_ready(
                 self.graph_deployment_name,
             )
+
+    def publish_rollout_floors(
+        self, target_replicas: list[TargetReplica], interval_s: float
+    ) -> list[str]:
+        """Publish each scaled worker's target as its paced-rollout floor.
+
+        Planner's target for the next interval is the replica count its demand
+        forecast needs, so it doubles as ``minServing`` (requirements §6.1).
+        Publishes nothing unless the DGD opted into Planner pacing and its
+        rolling update is InProgress.
+        """
+        deployment = self.kube_api.get_graph_deployment(self.graph_deployment_name)
+        if paced_rollout_generation(deployment) is None:
+            return []
+        floors: dict[str, int] = {}
+        for target in target_replicas:
+            service = get_component_from_type_or_name(
+                deployment,
+                target.sub_component_type,
+                component_name=target.component_name,
+            )
+            if "scalingAdapter" in service.service:
+                floors[service.name] = target.desired_replicas
+        return publish_rollout_floors(
+            self.kube_api,
+            self.graph_deployment_name,
+            floors,
+            interval_s,
+            self._rollout_writer_id,
+        )
 
     async def acquire_batch_writer_fence(self, writer_id: str) -> None:
         """Fence native batch actuation against an overlapping old Planner.

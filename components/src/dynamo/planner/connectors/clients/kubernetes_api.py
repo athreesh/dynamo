@@ -243,6 +243,30 @@ class KubernetesAPI:
         adapter: Mapping,
     ) -> None:
         """CAS-patch a Planner writer nonce onto an owned DGDSA."""
+        self.patch_scaling_adapter_annotation(
+            graph_deployment_name,
+            service_name,
+            PLANNER_WRITER_FENCE_ANNOTATION,
+            writer_id,
+            adapter=adapter,
+        )
+        logger.info(
+            "Claimed DGDSA %s for Planner writer %s",
+            self.scaling_adapter_name(graph_deployment_name, service_name),
+            writer_id,
+        )
+
+    def patch_scaling_adapter_annotation(
+        self,
+        graph_deployment_name: str,
+        service_name: str,
+        key: str,
+        value: str,
+        *,
+        adapter: Mapping,
+    ) -> None:
+        """Set one annotation on a DGDSA, failing with 409 if it changed since
+        ``adapter`` was read (JSON-patch test on resourceVersion)."""
         adapter_name = self.scaling_adapter_name(graph_deployment_name, service_name)
         metadata = adapter.get("metadata", {}) or {}
         if not isinstance(metadata, Mapping):
@@ -254,7 +278,7 @@ class KubernetesAPI:
         if not isinstance(annotations, Mapping):
             raise ValueError("DGDSA annotations are malformed")
         updated_annotations = dict(annotations)
-        updated_annotations[PLANNER_WRITER_FENCE_ANNOTATION] = writer_id
+        updated_annotations[key] = value
         patch: list[dict[str, object]] = [
             {
                 "op": "test",
@@ -288,7 +312,6 @@ class KubernetesAPI:
             _return_http_data_only=True,
             collection_formats={},
         )
-        logger.info("Claimed DGDSA %s for Planner writer %s", adapter_name, writer_id)
 
     def _update_dgd_replicas(
         self, graph_deployment_name: str, service_name: str, replicas: int
