@@ -6,7 +6,7 @@ spec:
   containers:
   - name: c
     image: nvcr.io/nvidia/ai-dynamo/vllm-runtime-nightly:20261130-9f1f082
-    command: [sleep, "36000"]
+    command: [sleep, infinity]
     env: [{name: HF_HOME, value: /cache}, {name: HF_HUB_OFFLINE, value: "1"}]
     resources: {requests: {cpu: "2", memory: 8Gi}, limits: {cpu: "4", memory: 16Gi}}
     volumeMounts: [{name: cache, mountPath: /cache, readOnly: true}]

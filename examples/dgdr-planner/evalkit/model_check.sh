@@ -4,6 +4,7 @@
 #   model_check.sh request OUT MODEL SEARCH.yaml TRACE_SUBPATH [RECIPE [ROPE_THETA]]
 #       Request from SEARCH (model, trace subPath and Planner from planner.json set here) plus the
 #       recipe as baseline when given; waits for the Run; saves run.json, cand-*.json, pick.txt.
+#       PLANNER_JSON=path overrides env/aws-dev-02/planner.json.
 #   model_check.sh deploy  OUT CANDIDATE DGD     export the Candidate unchanged, create, wait Ready
 #   model_check.sh serve   OUT DGD MODEL LONG_TOKENS TRACE.jsonl
 #       smoke (incl. a LONG_TOKENS prompt) and a replay of TRACE from the client Pod; phases.json
@@ -22,11 +23,20 @@ abs() { case $1 in /*|"") echo "$1" ;; *) echo "$ORIG/$1" ;; esac; }
 ts() { date -u +%FT%TZ; }
 log() { echo "$(ts) $*" | tee -a steps.log; }
 
+# The load client must be Running before any GPU is requested: a Succeeded/Failed Pod accepts no exec.
+client_ready() {
+  local ph; ph=$(k get pod e2e-client -o jsonpath='{.status.phase}' 2>/dev/null || true)
+  if [ "$ph" != Running ]; then
+    [ -n "$ph" ] && { log "e2e-client phase=$ph: recreating"; k delete pod e2e-client --wait=true; }
+    k create -f "$HERE/client.yaml"; k wait pod/e2e-client --for=condition=Ready --timeout=10m
+  fi
+}
+
 case $step in
 request)
   MODEL=$1 SEARCH=$(abs "$2") TRACE=$3 RECIPE=$(abs "${4:-}") THETA=${5:-}
   NAME=$(basename "$OUT" | tr '[:upper:]_.' '[:lower:]--')
-  python3 - "$SEARCH" "$MODEL" "$TRACE" "$NAME" "$EX/env/aws-dev-02/planner.json" > search.yaml <<'PY'
+  python3 - "$SEARCH" "$MODEL" "$TRACE" "$NAME" "${PLANNER_JSON:-$EX/env/aws-dev-02/planner.json}" > search.yaml <<'PY'
 import json, sys, yaml
 s = yaml.safe_load(open(sys.argv[1]))
 s["metadata"]["name"] = sys.argv[4]
@@ -57,6 +67,7 @@ PY
   sed -i '1i name\tgpus\tsla%\tgoodput/GPU\tdeployable' pick.txt; cat pick.txt ;;
 deploy)
   CAND=$1 DGD=$2
+  client_ready
   k get dgdc "$CAND" -o json | jq --arg n "$DGD" '{apiVersion: "nvidia.com/v1beta1", kind: "DynamoGraphDeployment",
     metadata: {name: $n, namespace: .metadata.namespace}, spec: .spec}' > dgd.json
   k get dgdc "$CAND" -o json | jq -S .spec > cand-spec.json; jq -S .spec dgd.json > dgd-spec.json
@@ -67,7 +78,7 @@ deploy)
   k get pods -o wide -l "nvidia.com/dynamo-graph-deployment-name=$DGD" > pods.txt ;;
 serve)
   DGD=$1 MODEL=$2 LONG=$3 TRACE=$(abs "$4")
-  k get pod e2e-client >/dev/null 2>&1 || { k create -f "$HERE/client.yaml"; k wait pod/e2e-client --for=condition=Ready --timeout=10m; }
+  client_ready
   for f in "$HERE/smoke.py" "$HERE/replay.py" "$TRACE"; do "$HERE/put.sh" "$f" "/tmp/$(basename "$f")"; done
   apiwait; SVC=$(kr get svc -l nvidia.com/dynamo-graph-deployment-name=$DGD -o json | jq -r '.items[] | select(.metadata.name|test("frontend")) | .metadata.name' | head -1)
   log "smoke via $SVC"
