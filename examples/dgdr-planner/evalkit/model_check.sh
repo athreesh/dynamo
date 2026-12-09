@@ -54,18 +54,7 @@ PY
   fi
   k delete dgdr "$NAME" --ignore-not-found --wait=true >/dev/null
   k create -f request.yaml && log "request $NAME created"
-  for i in $(seq 120); do
-    run=$(kr get dgdrrun -o json | jq -c --arg n "$NAME" '[.items[] | select(any(.metadata.ownerReferences[]?; .name == $n))][0] // empty')
-    phase=$(echo "${run:-{\}}" | jq -r '.status.phase // empty')
-    [ "$phase" = Succeeded ] || [ "$phase" = Failed ] && break; sleep 15; done
-  echo "$run" > run.json; log "run phase=$phase"
-  for c in $(jq -r '.status.candidateRefs[]?.name' run.json); do kr get dgdc "$c" -o json > "cand-$c.json"; done
-  # The skill's rule: drop Candidates under 99% simulated SLA attainment or not Deployable, rank by
-  # goodput/GPU; the recipe baseline for comparison.
-  { jq -r '"baseline\t\(.status.baseline.metrics.usedGpus // "-")\t\((.status.baseline.metrics.goodput_completed_requests // 0) / (.status.baseline.metrics.completed_requests // 1) * 100 | floor)\t\((.status.baseline.metrics.goodput_output_throughput_tok_s // 0) / (.status.baseline.metrics.usedGpus // 1) | floor)\t-"' run.json
-    for f in cand-*.json; do [ -f "$f" ] || continue; jq -r '"\(.metadata.name)\t\(.status.metrics.usedGpus)\t\(.status.metrics.goodput_completed_requests / .status.metrics.completed_requests * 100 | floor)\t\(.status.metrics.goodput_output_throughput_tok_s / .status.metrics.usedGpus | floor)\t\([.status.conditions[] | select(.type=="Deployable") | .status][0])"' "$f"; done
-  } | sort -t$'\t' -k4 -nr > pick.txt
-  sed -i '1i name\tgpus\tsla%\tgoodput/GPU\tdeployable' pick.txt; cat pick.txt ;;
+  "$HERE/pick.sh" "$NAME" ;;
 deploy)
   CAND=$1 DGD=$2
   client_ready
