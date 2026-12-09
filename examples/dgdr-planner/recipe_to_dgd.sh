@@ -15,12 +15,14 @@
 #                              cannot bind it and their KV transfers fail)
 #      --image=IMAGE           every component's main image (a recipe pinned to a release whose
 #                              frontend needs NATS cannot run on a platform without it)
+#      --runtime-version=V     component runtimeVersionOverride (admission requires it when the
+#                              image tag is not a semantic version, e.g. a nightly)
 #      --rope-theta=THETA      HF_OVERRIDES rope_scaling rewritten as rope_parameters with rope_theta
 #                              (newer vLLM drops rope_theta from the deprecated key; AGENTS.md gotchas)
 # Writes OUT/recipe-v1beta1.json (converted, before any merge), OUT/dgd.json (to deploy) and
 # OUT/recipe.diff (unified diff of the two, also printed).
 #
-# Usage: recipe_to_dgd.sh RECIPE.yaml NAME OUT [--drop-privileged] [--drop-nixl-telemetry] [--image=IMAGE] [--rope-theta=THETA]
+# Usage: recipe_to_dgd.sh RECIPE.yaml NAME OUT [--drop-privileged] [--drop-nixl-telemetry] [--image=IMAGE] [--runtime-version=V] [--rope-theta=THETA]
 # Env: VCKUBE (default /tmp/vc-aws.kubeconfig), CTX (default dgdr-aws), NS (default dgdr),
 #      PROFILE (default env/aws-dev-02/cluster-profile.yaml next to this script),
 #      PLANNER_IMAGE (default ghcr.io/athreesh/dynamo-planner:fork-9bb446d126)
@@ -96,6 +98,8 @@ for c in d["spec"]["components"]:
     for a in sys.argv[1:]:
         if a.startswith("--image="):
             main["image"] = a.split("=", 1)[1]
+        if a.startswith("--runtime-version="):  # required for an image without a semver tag
+            c["runtimeVersionOverride"] = a.split("=", 1)[1]
         if a.startswith("--rope-theta="):  # deprecated rope_scaling -> rope_parameters
             for e in main.get("env") or []:
                 if e["name"] == "HF_OVERRIDES" and "rope_scaling" in e.get("value", ""):

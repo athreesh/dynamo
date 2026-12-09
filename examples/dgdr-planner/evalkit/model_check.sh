@@ -74,7 +74,7 @@ deploy)
   if cmp -s cand-spec.json dgd-spec.json; then log "dgd.json spec identical to source $CAND"
   else diff cand-spec.json dgd-spec.json > dgd-vs-source.diff || true; log "dgd.json differs from source $CAND: dgd-vs-source.diff"; fi
   (setsid nohup "$HERE/monitor.sh" "$DGD" "$OUT/monitor.tsv" > /dev/null 2>&1 < /dev/null & echo $! > monitor.pid)
-  k create -f dgd.json && log "dgd $DGD created"
+  k create -f dgd.json || { log "dgd $DGD create FAILED"; exit 1; }; log "dgd $DGD created"
   "$HERE/waitdgd.sh" "$DGD" | tee -a steps.log; log "dgd $DGD ready"
   k get pods -o wide -l "nvidia.com/dynamo-graph-deployment-name=$DGD" > pods.txt ;;
 serve)
