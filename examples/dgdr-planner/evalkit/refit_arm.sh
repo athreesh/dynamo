@@ -15,6 +15,7 @@ HERE=$(cd "$(dirname "$0")" && pwd); EX=$(dirname "$HERE"); source "$HERE/env.sh
 OUT=$(mkdir -p "$1" && realpath "$1"); CAND=$2 DGD=$3 MODEL=$4
 TRACE=$(realpath "$5") SEARCH=$(realpath "$6") PLANNER=$(realpath "$7") CAP=$8 THETA=${9:-}
 mkdir -p "$OUT/before" "$OUT/after" "$OUT/refit"
+ln -sfn ../before/monitor.tsv "$OUT/after/monitor.tsv"  # one monitor (started by deploy in before/) covers both replays
 log() { echo "$(date -u +%FT%TZ) $*" | tee -a "$OUT/steps.log"; }
 down() { k get dgd "$DGD" >/dev/null 2>&1 && "$HERE/model_check.sh" down "$OUT/before" "$DGD"; }  # the monitor (whole arm) runs from before/
 ( sleep $((CAP * 60)); log "WATCHDOG: ${CAP} min cap reached, deleting $DGD"; down ) &

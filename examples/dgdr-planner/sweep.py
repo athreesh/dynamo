@@ -222,6 +222,7 @@ def candidate_summary(c):
 
 TRANSIENT = re.compile(
     r"connection to the server .* was refused|failed to download openapi|connection refused|i/o timeout"
+    r"|no matches for kind"  # a discovery cache from before the API server was reachable
 )
 
 
