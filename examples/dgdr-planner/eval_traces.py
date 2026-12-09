@@ -7,6 +7,8 @@ Mooncake JSONL (for replay.py) and as a Dynamo trace (.jsonl.gz, for a DGDR Requ
     cycle     a compressed daily cycle over --seconds: load 0.5x -> 3x -> 0.5x (half sine)
     mismatch  the trace's arrivals with inputs --input-scale x longer (capped at --max-input)
               and outputs capped at --max-output: a workload the recipe was not built for
+    window    the trace's first --seconds unchanged: the replayed window, so a DGDR Request
+              can simulate exactly what a replay measures
 
 Load changes are a time warp of the trace's own arrivals: at load multiplier m(t) the trace plays
 m(t) times faster. The trace repeats to fill the duration; each repetition gets its own hash-id
@@ -16,6 +18,7 @@ space, so repeats do not create prefix-cache hits the user's traffic does not ha
     python3 eval_traces.py cycle my-workload.jsonl.gz D [--seconds 1800 --low 0.5 --high 3]
     python3 eval_traces.py mismatch my-workload.jsonl.gz M [--input-scale 10 --max-input 120000 --max-output 64
         --rate-scale 1]
+    python3 eval_traces.py window my-workload.jsonl.gz W300 [--seconds 300]
 
 Writes S.jsonl (Mooncake), S.jsonl.gz (Dynamo) and S.stats.json.
 """
@@ -168,7 +171,7 @@ def main():
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
     )
     sub = p.add_subparsers(dest="mode", required=True)
-    for name in ("step", "cycle", "mismatch"):
+    for name in ("step", "cycle", "mismatch", "window"):
         s = sub.add_parser(name)
         s.add_argument("trace")
         s.add_argument("prefix")
@@ -180,6 +183,10 @@ def main():
     s.add_argument("--seconds", type=float, default=1800)
     s.add_argument("--low", type=float, default=0.5)
     s.add_argument("--high", type=float, default=3)
+    s = sub.choices["window"]
+    s.add_argument(
+        "--seconds", type=float, default=300, help="keep arrivals before this time"
+    )
     s = sub.choices["mismatch"]
     s.add_argument("--input-scale", type=float, default=10)
     s.add_argument("--max-input", type=int, default=120000)
@@ -206,6 +213,10 @@ def main():
             "peak": (third, 2 * third),
             "fall": (2 * third, 3 * third),
         }
+    elif args.mode == "window":
+        # the replayed window itself, so DGDR simulates exactly what is measured
+        out = [r for r in rows if r["timestamp"] < args.seconds * 1000]
+        phases = {}
     else:
         out = mismatch(
             rows, args.input_scale, args.max_input, args.max_output, args.rate_scale

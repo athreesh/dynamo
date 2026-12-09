@@ -1,0 +1,85 @@
+#!/usr/bin/env bash
+# Evaluation only: one model's GPU check, step by step. Every step writes into OUT and can be rerun.
+#
+#   model_check.sh request OUT MODEL SEARCH.yaml TRACE_SUBPATH [RECIPE [ROPE_THETA]]
+#       Request from SEARCH (model, trace subPath and Planner from planner.json set here) plus the
+#       recipe as baseline when given; waits for the Run; saves run.json, cand-*.json, pick.txt.
+#   model_check.sh deploy  OUT CANDIDATE DGD     export the Candidate unchanged, create, wait Ready
+#   model_check.sh serve   OUT DGD MODEL LONG_TOKENS TRACE.jsonl
+#       smoke (incl. a LONG_TOKENS prompt) and a replay of TRACE from the client Pod; phases.json
+#   model_check.sh down    OUT DGD               delete, wait for no Pods, GPU-h from monitor.tsv
+#
+# Needs evalkit/env.sh (kubeconfig, context, namespace) and a client Pod (client.yaml).
+set -euo pipefail
+HERE=$(cd "$(dirname "$0")" && pwd); EX=$(dirname "$HERE")
+source "$HERE/env.sh"
+step=$1; OUT=$2; shift 2; mkdir -p "$OUT"; cd "$OUT"
+ts() { date -u +%FT%TZ; }
+log() { echo "$(ts) $*" | tee -a steps.log; }
+
+case $step in
+request)
+  MODEL=$1 SEARCH=$2 TRACE=$3 RECIPE=${4:-} THETA=${5:-}
+  NAME=$(basename "$OUT" | tr '[:upper:]_.' '[:lower:]--')
+  python3 - "$SEARCH" "$MODEL" "$TRACE" "$NAME" "$EX/env/aws-dev-02/planner.json" > search.yaml <<'PY'
+import json, sys, yaml
+s = yaml.safe_load(open(sys.argv[1]))
+s["metadata"]["name"] = sys.argv[4]
+s["spec"]["model"]["name"] = sys.argv[2]
+s["spec"]["workload"]["trace"]["source"]["persistentVolumeClaim"]["subPath"] = sys.argv[3]
+s["spec"]["aisim"]["inputOverrides"].get("engine", {}).pop("context_length", None)
+s["spec"]["planner"] = {"config": json.load(open(sys.argv[5]))}
+print(yaml.safe_dump(s))
+PY
+  if [ -n "$RECIPE" ]; then
+    python3 "$EX/baseline_request.py" search.yaml "$RECIPE" --name "$NAME" ${THETA:+--rope-theta "$THETA"} > request.yaml
+  else
+    cp search.yaml request.yaml
+  fi
+  k delete dgdr "$NAME" --ignore-not-found --wait=true >/dev/null
+  k create -f request.yaml && log "request $NAME created"
+  for i in $(seq 120); do
+    run=$(k get dgdrrun -o json | jq -c --arg n "$NAME" '[.items[] | select(any(.metadata.ownerReferences[]?; .name == $n))][0] // empty')
+    phase=$(echo "${run:-{\}}" | jq -r '.status.phase // empty')
+    [ "$phase" = Succeeded ] || [ "$phase" = Failed ] && break; sleep 15; done
+  echo "$run" > run.json; log "run phase=$phase"
+  for c in $(jq -r '.status.candidateRefs[]?.name' run.json); do k get dgdc "$c" -o json > "cand-$c.json"; done
+  # The skill's rule: drop Candidates under 99% simulated SLA attainment or not Deployable, rank by
+  # goodput/GPU; the recipe baseline for comparison.
+  { jq -r '"baseline\t\(.status.baseline.metrics.usedGpus // "-")\t\((.status.baseline.metrics.goodput_completed_requests // 0) / (.status.baseline.metrics.completed_requests // 1) * 100 | floor)\t\((.status.baseline.metrics.goodput_output_throughput_tok_s // 0) / (.status.baseline.metrics.usedGpus // 1) | floor)\t-"' run.json
+    for f in cand-*.json; do [ -f "$f" ] || continue; jq -r '"\(.metadata.name)\t\(.status.metrics.usedGpus)\t\(.status.metrics.goodput_completed_requests / .status.metrics.completed_requests * 100 | floor)\t\(.status.metrics.goodput_output_throughput_tok_s / .status.metrics.usedGpus | floor)\t\([.status.conditions[] | select(.type=="Deployable") | .status][0])"' "$f"; done
+  } | sort -t$'\t' -k4 -nr > pick.txt
+  sed -i '1i name\tgpus\tsla%\tgoodput/GPU\tdeployable' pick.txt; cat pick.txt ;;
+deploy)
+  CAND=$1 DGD=$2
+  k get dgdc "$CAND" -o json | jq --arg n "$DGD" '{apiVersion: "nvidia.com/v1beta1", kind: "DynamoGraphDeployment",
+    metadata: {name: $n, namespace: .metadata.namespace}, spec: .spec}' > dgd.json
+  k get dgdc "$CAND" -o json | jq -S .spec > cand-spec.json; jq -S .spec dgd.json > dgd-spec.json
+  cmp cand-spec.json dgd-spec.json && log "dgd.json spec identical to Candidate $CAND"
+  (setsid nohup "$HERE/monitor.sh" "$DGD" "$OUT/monitor.tsv" > /dev/null 2>&1 < /dev/null & echo $! > monitor.pid)
+  k create -f dgd.json && log "dgd $DGD created"
+  "$HERE/waitdgd.sh" "$DGD" | tee -a steps.log; log "dgd $DGD ready"
+  k get pods -o wide -l "nvidia.com/dynamo-graph-deployment-name=$DGD" > pods.txt ;;
+serve)
+  DGD=$1 MODEL=$2 LONG=$3 TRACE=$4
+  k get pod e2e-client >/dev/null 2>&1 || { k create -f "$HERE/client.yaml"; k wait pod/e2e-client --for=condition=Ready --timeout=10m; }
+  for f in "$HERE/smoke.py" "$HERE/replay.py" "$TRACE"; do "$HERE/put.sh" "$f" "/tmp/$(basename "$f")"; done
+  SVC=$(k get svc -l nvidia.com/dynamo-graph-deployment-name=$DGD -o json | jq -r '.items[] | select(.metadata.name|test("frontend")) | .metadata.name' | head -1)
+  log "smoke via $SVC"
+  kx e2e-client -- python3 /tmp/smoke.py "http://$SVC:8000" "$MODEL" "$LONG" > smoke.jsonl 2> smoke.err || log "smoke exit $?"
+  cat smoke.jsonl
+  "$HERE/start-replay.sh" "$DGD" "/tmp/$(basename "$TRACE")" replay --model "$MODEL" --tokenizer "$MODEL" | tee -a steps.log
+  log "replay started"; "$HERE/waitreplay.sh" replay | tail -3 | tee -a steps.log
+  kx e2e-client -- cat /tmp/replay-results.jsonl > results.jsonl
+  kx e2e-client -- tail -5 /tmp/replay-replay.log > replay.log || true
+  python3 "$HERE/phases.py" results.jsonl > phases.json; jq -c .all phases.json
+  k logs -l "nvidia.com/dynamo-graph-deployment-name=$DGD,nvidia.com/dynamo-component-type=planner" --tail=-1 > planner.log 2>&1 || true
+  grep -a "readiness=" planner.log | head -5 | tee planner-seed.txt || true ;;
+down)
+  DGD=$1
+  k delete dgd "$DGD" --wait=true; log "dgd $DGD deleted"
+  for i in $(seq 60); do [ -z "$(k get pods -l nvidia.com/dynamo-graph-deployment-name=$DGD -o name)" ] && break; sleep 5; done
+  log "no pods for $DGD"; sleep 20; kill "$(cat monitor.pid)" 2>/dev/null || true
+  python3 "$HERE/gpuhours.py" monitor.tsv | tee gpuh.txt ;;
+*) echo "unknown step $step" >&2; exit 2 ;;
+esac
