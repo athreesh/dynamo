@@ -206,6 +206,36 @@ def test_candidate_values_win_over_the_profile() -> None:
     assert main["resources"]["limits"]["nvidia.com/gpu"] == "4"
 
 
+def test_workers_get_a_node_local_compile_cache() -> None:
+    cache = {"name": "compile-cache", "mountPath": "/hostcache"}
+    init = {"name": "cache-dir", "image": "busybox", "command": ["sh", "-c", "true"]}
+    profile = {
+        "workers": {
+            "env": [{"name": "VLLM_CACHE_ROOT", "value": "/hostcache/vllm"}],
+            "initContainers": [init],
+            "volumes": [
+                {"name": "compile-cache", "hostPath": {"path": "/var/cache/x"}}
+            ],
+            "volumeMounts": [cache],
+        }
+    }
+    dgd = _dgd()
+    pods = _components(dgd)
+    pods["decode"]["podTemplate"]["spec"]["initContainers"] = [
+        {"name": "cache-dir", "image": "own"}
+    ]
+    apply_cluster_profile(dgd, profile, "vllm")
+
+    prefill = pods["prefill"]["podTemplate"]["spec"]
+    assert prefill["initContainers"] == [init]
+    assert cache in _main(pods["prefill"])["volumeMounts"]
+    # a Candidate's own init container of the same name wins
+    assert pods["decode"]["podTemplate"]["spec"]["initContainers"] == [
+        {"name": "cache-dir", "image": "own"}
+    ]
+    assert "initContainers" not in pods["Frontend"]["podTemplate"]["spec"]
+
+
 def test_applying_twice_changes_nothing() -> None:
     once = _dgd()
     apply_cluster_profile(once, _PROFILE, "vllm")

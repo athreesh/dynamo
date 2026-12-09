@@ -6,6 +6,7 @@ VCKUBE=${VCKUBE:-/tmp/vc-aws.kubeconfig}
 case ":${KUBECONFIG:-}:" in *":${VCKUBE:-/tmp/vc-aws.kubeconfig}:"*)
   echo "KUBECONFIG points at the vcluster; run with the host kubeconfig (unset KUBECONFIG)" >&2; exit 1;; esac
 KUBECONFIG=$VCKUBE kubectl delete dgdr,dgd --all -A --wait=true --timeout=5m 2>/dev/null
+VCKUBE=$VCKUBE "$(dirname "$0")/clean-compile-cache.sh" || echo "compile cache cleanup failed: rerun clean-compile-cache.sh"
 KUBECONFIG=$VCKUBE kubectl -n dgdr delete pvc model-cache --wait=true --timeout=2m 2>/dev/null
 KUBECONFIG=$VCKUBE kubectl delete pv dgdr-aws-model-cache --wait=true --timeout=2m 2>/dev/null
 helm uninstall dgdr-aws -n "$NS" --kube-context "$CONTEXT" --wait

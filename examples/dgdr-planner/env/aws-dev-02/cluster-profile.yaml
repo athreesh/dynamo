@@ -16,17 +16,36 @@ workers:
   env:
   - {name: FI_PROVIDER, value: efa}
   - {name: UCX_RCACHE_MAX_UNRELEASED, value: "1024"}
+  - {name: XDG_CACHE_HOME, value: /hostcache/amaddipoti-dgdr}
+  - {name: VLLM_CACHE_ROOT, value: /hostcache/amaddipoti-dgdr/vllm}
+  - {name: FLASHINFER_WORKSPACE_BASE, value: /hostcache/amaddipoti-dgdr}
+  - {name: TRITON_CACHE_DIR, value: /hostcache/amaddipoti-dgdr/triton}
+  - {name: TORCHINDUCTOR_CACHE_DIR, value: /hostcache/amaddipoti-dgdr/inductor}
   # p5.48xlarge: 32 EFA devices per 8 GPUs. Per GPU, so TP4 gets the tested 16 EFA / 24 CPU / 200Gi.
   resourcesPerGpu:
     limits: {vpc.amazonaws.com/efa: "4", cpu: "6", memory: 50Gi}
     requests: {vpc.amazonaws.com/efa: "4", cpu: "4", memory: 40Gi}
   securityContext:
     capabilities: {add: [IPC_LOCK, SYS_RESOURCE]}
+  # Node-local compile cache (user-approved hostPath, 2026-12-09): torch.compile AOT artifacts and
+  # FlashInfer JIT modules survive the Pod, so a replica on a node that ran one before skips ~2 min
+  # of compile and kernel builds. The init container (runtime image, root, no privileges) makes the
+  # directory private to the runtime user (uid 1000, mode 0700); teardown.sh removes it from every node.
+  initContainers:
+  - name: compile-cache-dir
+    image: nvcr.io/nvidia/ai-dynamo/vllm-runtime-nightly:20261130-9f1f082
+    command: [sh, -c, "mkdir -p /hostcache/amaddipoti-dgdr && chown 1000:0 /hostcache/amaddipoti-dgdr && chmod 0700 /hostcache/amaddipoti-dgdr"]
+    securityContext: {runAsUser: 0, allowPrivilegeEscalation: false}
+    resources: {requests: {cpu: 100m, memory: 64Mi}, limits: {cpu: 500m, memory: 256Mi}}
+    volumeMounts: [{name: compile-cache, mountPath: /hostcache}]
   volumes:
   - name: shm
     emptyDir: {medium: Memory, sizeLimit: 16Gi}
+  - name: compile-cache
+    hostPath: {path: /var/cache/dgdr-compile, type: DirectoryOrCreate}
   volumeMounts:
   - {name: shm, mountPath: /dev/shm}
+  - {name: compile-cache, mountPath: /hostcache}
 vllm:
   kvConnectorExtraConfig: {backends: [LIBFABRIC]}
 planner:

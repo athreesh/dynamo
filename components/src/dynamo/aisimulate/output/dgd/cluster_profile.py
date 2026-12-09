@@ -12,6 +12,7 @@ Shape (all sections optional)::
 
     all:       # every component
       env: [...]; volumes: [...]; volumeMounts: [...]; tolerations: [...]
+      initContainers: [...]   # e.g. prepare a node-local compile cache directory
       resources: {limits: {...}, requests: {...}}; securityContext: {...}
       resourcesPerGpu: {limits: {...}, requests: {...}}   # times the container's GPU count
     workers:   # worker, prefill and decode components; same fields as ``all``
@@ -45,6 +46,7 @@ _POD_FIELDS = frozenset(
         "volumes",
         "volumeMounts",
         "tolerations",
+        "initContainers",
         "resources",
         "resourcesPerGpu",
         "securityContext",
@@ -93,7 +95,13 @@ def validate_cluster_profile(profile: Any) -> dict[str, Any]:
             raise ClusterProfileError(
                 f"cluster profile {section}.annotations must map names to strings"
             )
-        for key in ("env", "volumes", "volumeMounts", "tolerations"):
+        for key in (
+            "env",
+            "volumes",
+            "volumeMounts",
+            "tolerations",
+            "initContainers",
+        ):
             if not isinstance(patch.get(key, []), list):
                 raise ClusterProfileError(
                     f"cluster profile {section}.{key} must be a list"
@@ -211,6 +219,10 @@ def _apply_pod_patch(component: dict, container: dict, patch: dict) -> None:
     if patch.get("volumes"):
         pod_spec["volumes"] = _add_named(
             pod_spec.get("volumes"), patch["volumes"], "name"
+        )
+    if patch.get("initContainers"):
+        pod_spec["initContainers"] = _add_named(
+            pod_spec.get("initContainers"), patch["initContainers"], "name"
         )
     if patch.get("tolerations"):
         pod_spec["tolerations"] = _add_unique(
