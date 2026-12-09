@@ -12,6 +12,7 @@ GPU headroom or utilization.
 from __future__ import annotations
 
 import csv
+import functools
 import itertools
 import logging
 import math
@@ -233,7 +234,9 @@ def single_threaded_blas() -> None:
     threadpool_limits(1)
 
 
-def run(grid: Grid, out: Path, workers: int, log=print) -> int:
+def run(
+    grid: Grid, out: Path, workers: int, log=functools.partial(print, flush=True)
+) -> int:
     """Run every task in ``grid``; return the number of tasks run now."""
     out.mkdir(parents=True, exist_ok=True)
     (out / "grid.txt").write_text(repr(grid) + "\n")

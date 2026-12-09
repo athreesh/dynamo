@@ -33,6 +33,11 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument(
         "--quick", action="store_true", help="one-shape grid for smoke tests"
     )
+    p.add_argument(
+        "--criteria",
+        default="time,sla",
+        help="refine shapes whose discovery win is on these criteria (time, gpu, sla)",
+    )
     p.add_argument("--out", type=Path, default=Path("rollout-pacing-out"))
     p.add_argument(
         "--workers", type=int, default=max(1, min(16, (os.cpu_count() or 2) // 2))
@@ -43,7 +48,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.sweep:
         sweep.run(sweep.QUICK if args.quick else sweep.FULL, args.out, args.workers)
     if args.refine:
-        refine.run(args.out, args.workers)
+        refine.run(args.out, args.workers, tuple(args.criteria.split(",")))
         rv = refine.refined_verdicts(args.out)
         dest = args.out / "report" / "refined_verdicts.csv"
         dest.parent.mkdir(parents=True, exist_ok=True)

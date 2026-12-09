@@ -88,6 +88,7 @@ def test_winning_shapes_selects_only_c_star_and_default_wins():
     )
     shapes = winning_shapes(v)
     assert len(shapes) == 1 and shapes.iloc[0].replicas == 8
+    assert winning_shapes(v, ("gpu",)).empty
 
 
 def _write_runs(directory, rows):

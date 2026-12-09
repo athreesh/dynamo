@@ -13,6 +13,7 @@ both grids, and recomputes the verdict. Gate A counts only surviving wins.
 from __future__ import annotations
 
 import csv
+import functools
 import logging
 import os
 from concurrent.futures import ProcessPoolExecutor, as_completed
@@ -57,8 +58,11 @@ def fine_static_arms(peak_desired: int) -> list[Arm]:
     return [Arm(f"F u={u} s={s}", s, u) for u in unavailable for s in surge]
 
 
-def winning_shapes(v: pd.DataFrame) -> pd.DataFrame:
-    wins = v[(v.c_beats_b != "") & v.c_label.isin(["C*", "C-default"])]
+def winning_shapes(
+    v: pd.DataFrame, criteria: tuple[str, ...] = ("time", "gpu", "sla")
+) -> pd.DataFrame:
+    """Shapes where C* or C-default beat B on one of ``criteria`` (decision D014)."""
+    wins = v[v.c_beats_b.isin(criteria) & v.c_label.isin(["C*", "C-default"])]
     return wins[SHAPE].drop_duplicates().reset_index(drop=True)
 
 
@@ -118,8 +122,13 @@ def refine_tasks(shapes: pd.DataFrame, seeds=FULL.seeds) -> list[Task]:
     ]
 
 
-def run(out: Path, workers: int, log=print) -> int:
-    shapes = winning_shapes(verdicts(aggregate(load_runs(out))))
+def run(
+    out: Path,
+    workers: int,
+    criteria: tuple[str, ...] = ("time", "sla"),
+    log=functools.partial(print, flush=True),
+) -> int:
+    shapes = winning_shapes(verdicts(aggregate(load_runs(out))), criteria)
     todo = [
         t
         for t in refine_tasks(shapes)
