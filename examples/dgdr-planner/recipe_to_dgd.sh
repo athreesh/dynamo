@@ -19,10 +19,13 @@
 #                              image tag is not a semantic version, e.g. a nightly)
 #      --rope-theta=THETA      HF_OVERRIDES rope_scaling rewritten as rope_parameters with rope_theta
 #                              (newer vLLM drops rope_theta from the deprecated key; AGENTS.md gotchas)
+#      --worker-types          affinity selectors on dynamo-component-type "worker" also match
+#                              "prefill" and "decode" (how newer operators label disaggregated
+#                              workers; a required affinity on "worker" alone never schedules)
 # Writes OUT/recipe-v1beta1.json (converted, before any merge), OUT/dgd.json (to deploy) and
 # OUT/recipe.diff (unified diff of the two, also printed).
 #
-# Usage: recipe_to_dgd.sh RECIPE.yaml NAME OUT [--drop-privileged] [--drop-nixl-telemetry] [--image=IMAGE] [--runtime-version=V] [--rope-theta=THETA]
+# Usage: recipe_to_dgd.sh RECIPE.yaml NAME OUT [--drop-privileged] [--drop-nixl-telemetry] [--image=IMAGE] [--runtime-version=V] [--rope-theta=THETA] [--worker-types]
 # Env: VCKUBE (default /tmp/vc-aws.kubeconfig), CTX (default dgdr-aws), NS (default dgdr),
 #      PROFILE (default env/aws-dev-02/cluster-profile.yaml next to this script),
 #      PLANNER_IMAGE (default ghcr.io/athreesh/dynamo-planner:fork-9bb446d126)
@@ -120,6 +123,15 @@ for c in d["spec"]["components"]:
                     o = json.loads(e["value"])
                     o["rope_parameters"] = {**o.pop("rope_scaling"), "rope_theta": float(a.split("=", 1)[1])}
                     e["value"] = json.dumps(o, separators=(",", ":"))
+def worker_types(x):
+    if isinstance(x, dict):
+        if x.get("key") == "nvidia.com/dynamo-component-type" and "worker" in (x.get("values") or []):
+            x["values"] = x["values"] + [t for t in ("prefill", "decode") if t not in x["values"]]
+        for v in x.values(): worker_types(v)
+    elif isinstance(x, list):
+        for v in x: worker_types(v)
+if "--worker-types" in sys.argv[1:]:
+    worker_types(d["spec"])
 json.dump(d, open("/out/dgd.json", "w"), indent=1, sort_keys=True)
 PY
 diff -u "$OUT/recipe-v1beta1.json" "$OUT/dgd.json" > "$OUT/recipe.diff" || true
