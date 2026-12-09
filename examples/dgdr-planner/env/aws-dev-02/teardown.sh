@@ -5,7 +5,13 @@ CONTEXT=${CONTEXT:-nv-prd-dgxc.teleport.sh-dynamo-aws-dev-02}; NS=${NS:-amaddipo
 VCKUBE=${VCKUBE:-/tmp/vc-aws.kubeconfig}
 case ":${KUBECONFIG:-}:" in *":${VCKUBE:-/tmp/vc-aws.kubeconfig}:"*)
   echo "KUBECONFIG points at the vcluster; run with the host kubeconfig (unset KUBECONFIG)" >&2; exit 1;; esac
-KUBECONFIG=$VCKUBE kubectl delete dgdr,dgd --all -A --wait=true --timeout=5m 2>/dev/null
+KUBECONFIG=$VCKUBE kubectl delete dgdr,dgd --all -A --wait=true --timeout=5m || {
+  echo "deleting DGDRs/DGDs failed; vcluster kept" >&2; exit 1; }
+# No deployment pod may still be writing to the node cache when it is cleaned.
+for i in $(seq 60); do
+  left=$(KUBECONFIG=$VCKUBE kubectl get pods -A -l nvidia.com/dynamo-graph-deployment-name -o name) || left=error
+  [ -z "$left" ] && break; sleep 5; done
+[ -z "$left" ] || { echo "deployment pods still present ($left); vcluster kept" >&2; exit 1; }
 # Stop before removing the vcluster (and the kubeconfig a retry needs) if any node keeps the cache.
 VCKUBE=$VCKUBE "$(dirname "$0")/clean-compile-cache.sh" || {
   echo "compile cache cleanup failed; vcluster kept. Fix, rerun clean-compile-cache.sh, then teardown.sh" >&2; exit 1; }
