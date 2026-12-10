@@ -33,11 +33,11 @@ def test_restore_summary_matches_only_the_named_pod():
     assert restore_summary(log, "ns", "missing") is None
 
 
-def fake_run(outputs, calls):
+def fake_run(outputs, calls, stderr="boom"):
     def run(command, input=None, capture_output=True, text=True):
         calls.append((command, input))
         code, out = outputs.pop(0)
-        return types.SimpleNamespace(returncode=code, stdout=out, stderr="boom")
+        return types.SimpleNamespace(returncode=code, stdout=out, stderr=stderr)
 
     return run
 
@@ -49,16 +49,22 @@ def test_kube_always_passes_kubeconfig_and_namespace():
     assert calls[0][0][:5] == ["kubectl", "--kubeconfig", "/kc", "-n", "ns"] and json.loads(calls[0][1]) == {"kind": "Pod"}
 
 
-def test_delete_refuses_a_pod_with_a_different_uid():
-    pod = json.dumps({"metadata": {"uid": "new"}})
+def test_delete_sends_the_uid_as_a_server_side_precondition():
     calls = []
-    kube = Kube("/kc", "ns", run=fake_run([(0, pod)], calls))
-    with pytest.raises(RuntimeError, match="not deleting"):
-        kube.delete_pod("b0", uid="old")
-    assert len(calls) == 1
-    kube = Kube("/kc", "ns", run=fake_run([(0, pod), (0, "")], calls := []))
-    assert kube.delete_pod("b0", uid="new") and calls[1][0][-3:] == ["pod", "b0", "--wait=false"]
-    assert Kube("/kc", "ns", run=fake_run([(0, "")], [])).delete_pod("gone", uid="x") is False
+    kube = Kube("/kc", "ns", run=fake_run([(0, "")], calls))
+    assert kube.delete_pod("b0", uid="u1") is True
+    command, body = calls[0]
+    assert command[-5:] == ["delete", "--raw", "/api/v1/namespaces/ns/pods/b0", "-f", "-"]
+    assert json.loads(body)["preconditions"] == {"uid": "u1"}
+    assert len(calls) == 1  # no read-then-delete window
+
+
+def test_delete_propagates_a_refused_precondition_and_tolerates_absence():
+    conflict = "Error from server (Conflict): Precondition failed: UID in precondition: old, UID in object meta: new"
+    with pytest.raises(RuntimeError, match="Precondition failed"):
+        Kube("/kc", "ns", run=fake_run([(1, "")], [], stderr=conflict)).delete_pod("b0", uid="old")
+    gone = 'Error from server (NotFound): pods "b0" not found'
+    assert Kube("/kc", "ns", run=fake_run([(1, "")], [], stderr=gone)).delete_pod("b0", uid="x") is False
 
 
 def test_failed_kubectl_raises_and_failed_pod_is_not_ready():

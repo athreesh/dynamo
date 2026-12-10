@@ -79,13 +79,20 @@ class Kube:
         )
 
     def delete_pod(self, name, uid):
-        """Delete a pod only if it is still the one we started."""
-        pod = self.pod(name)
-        if pod is None:
-            return False
-        if pod["metadata"]["uid"] != uid:
-            raise RuntimeError(f"pod {name} has uid {pod['metadata']['uid']}, expected {uid}; not deleting")
-        self.kubectl("delete", "pod", name, "--wait=false")
+        """Delete a pod only if it is still the one we started.
+
+        The UID travels as a delete precondition, so the API server refuses
+        the request when a same-name replacement has taken the pod's place.
+        Returns False when no pod of that name exists.
+        """
+        options = {"kind": "DeleteOptions", "apiVersion": "v1", "preconditions": {"uid": uid}}
+        path = f"/api/v1/namespaces/{self.namespace}/pods/{name}"
+        try:
+            self.kubectl("delete", "--raw", path, "-f", "-", stdin=json.dumps(options))
+        except RuntimeError as error:
+            if "NotFound" in str(error):
+                return False
+            raise
         return True
 
     def logs(self, name, container="main", namespace=None):
