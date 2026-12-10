@@ -19,7 +19,8 @@ class FakeKube:
 
     namespace = "ns"
 
-    def __init__(self, clock, ready_s=20.0, gone_s=2.0, stuck=(), fail_create=()):
+    def __init__(self, clock, ready_s=20.0, gone_s=2.0, stuck=(), fail_create=(), host_lag_s=0.0, nvml_lag_s=0.0):
+        self.host_lag_s, self.nvml_lag_s, self.deleted_at = host_lag_s, nvml_lag_s, {}
         self.clock, self.ready_s, self.gone_s, self.stuck = clock, ready_s, gone_s, set(stuck)
         self.fail_create = set(fail_create)
         self.pods, self.log, self.count = {}, [], 0
@@ -28,8 +29,9 @@ class FakeKube:
         name = manifest["metadata"]["name"]
         if manifest["metadata"]["labels"]["role"] in self.fail_create:
             raise RuntimeError("create failed")
-        gpus = sum(1 for p in self.pods.values() if p["gone_at"] is None)
-        assert gpus == 0, f"{name} created while another pod still holds the GPU"
+        assert not self.pods, f"{name} created while another pod object exists"
+        held = [u for u in self.deleted_at if not (self.host_pod_gone(u) and self.gpu_idle("GPU-0"))]
+        assert not held, f"{name} created while the node still holds the GPU for {held}"
         self.count += 1
         self.pods[name] = {"uid": f"uid-{self.count}", "at": self.clock.now_ns, "gone_at": None, "m": manifest}
         self.log.append(("apply", name))
@@ -49,8 +51,20 @@ class FakeKube:
     def delete_pod(self, name, uid):
         assert uid and self.pods[name]["uid"] == uid
         self.pods[name]["gone_at"] = self.clock.now_ns + int(self.gone_s * 1e9)
+        self.deleted_at[uid] = self.clock.now_ns
         self.log.append(("delete", name))
         return True
+
+    def gpu_uuid(self, name):
+        return "GPU-0"
+
+    # Host view: the node lets go later than the virtual pod object disappears.
+    def host_pod_gone(self, uid):
+        return self.clock.now_ns >= self.deleted_at[uid] + (self.gone_s + self.host_lag_s) * 1e9
+
+    def gpu_idle(self, gpu_uuid):
+        last = max(self.deleted_at.values(), default=None)
+        return last is None or self.clock.now_ns >= last + (self.gone_s + self.nvml_lag_s) * 1e9
 
 
 class FakeGateway:
@@ -88,7 +102,7 @@ def make(clock, mechanism=SNAPSHOT_RESTORE, **kube_args):
     kube.create({"metadata": {"name": "slot0-serve-0", "labels": {"role": "serving"}}})
     serving = {"restore_from": "snap"} if mechanism == SNAPSHOT_RESTORE else {"model_path": "/m"}
     backend = KubeBackend(
-        kube, FakeGateway(clock), FakeRollouts(), slot="slot0", mechanism=mechanism,
+        kube, FakeGateway(clock), FakeRollouts(), kube, slot="slot0", mechanism=mechanism,
         serving=serving, borrower={"model_path": "/b"}, clock=clock,
     )  # fmt: skip
     backend.adopt("slot0-serve-0")
@@ -107,7 +121,8 @@ def test_clean_cycle_sequences_the_handoff(mechanism):
     ]  # fmt: skip
     assert result.work.tokens_completed == 4000 and backend.gateway.routed == {"slot0-serve-1"}
     assert result.recall_seconds == pytest.approx(2.0 + 20.0 + 0.5, abs=0.5)
-    assert set(result.identity) == {"slot0-borrow-1", "slot0-serve-1"}
+    assert {"slot0-borrow-1", "slot0-serve-1", "borrower_kubelet_released_ns"} <= set(result.identity)
+    assert result.identity["serving_gpu"] == "GPU-0"
     restored = kube.pods["slot0-serve-1"]["m"]["metadata"].get("annotations")
     assert (restored is not None) == (mechanism == SNAPSHOT_RESTORE)
 
@@ -137,8 +152,29 @@ def test_failed_borrower_create_leaves_nothing_to_delete():
     assert [entry for entry in kube.log if entry[0] == "delete"] == [("delete", "slot0-serve-0")]
 
 
+def test_serving_waits_for_the_node_not_for_the_virtual_pod():
+    clock = Clock()
+    backend, kube = make(clock, host_lag_s=5.0, nvml_lag_s=8.0)
+    result = run_cycle(backend, "c1", lease_s=60, clock=clock)
+    assert result.outcome == s.OK  # the fake asserts no pod is created while the node holds the GPU
+    seen = {k: int(v) / 1e9 for k, v in result.identity.items() if k.startswith("borrower_") and k.endswith("_ns")}
+    stopped = result.at(s.BORROWER_STOPPED) / 1e9
+    assert seen["borrower_virtual_pod_gone_ns"] - stopped == pytest.approx(2.0, abs=0.3)
+    assert seen["borrower_kubelet_released_ns"] - stopped == pytest.approx(7.0, abs=0.3)
+    assert seen["borrower_nvml_released_ns"] - stopped == pytest.approx(10.0, abs=0.3)
+    assert result.seconds(s.BORROWER_STOPPED, s.DEVICE_RELEASED) == pytest.approx(10.0, abs=0.3)
+
+
+def test_node_that_never_releases_blocks_serving_and_times_out():
+    clock = Clock()
+    backend, kube = make(clock, nvml_lag_s=1e6)
+    result = run_cycle(backend, "c1", lease_s=60, lend_timeout_s=30, clock=clock)
+    assert result.outcome == s.TIMEOUT and result.failed_phase == s.SERVING_RELEASED
+    assert [e for e in kube.log if e[0] == "apply"] == [("apply", "slot0-serve-0")]
+
+
 def test_mechanism_must_match_the_serving_spec():
     with pytest.raises(ValueError):
-        KubeBackend(None, None, None, slot="s", mechanism=COLD_START, serving={"restore_from": "x"}, borrower={})
+        KubeBackend(None, None, None, None, slot="s", mechanism=COLD_START, serving={"restore_from": "x"}, borrower={})
     with pytest.raises(ValueError):
-        KubeBackend(None, None, None, slot="s", mechanism="sleep", serving={}, borrower={})
+        KubeBackend(None, None, None, None, slot="s", mechanism="sleep", serving={}, borrower={})

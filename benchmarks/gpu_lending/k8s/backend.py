@@ -21,22 +21,24 @@ class KubeBackend:
     remove(name), wait_drained(name, deadline), add(name, ip),
     first_token(ip, deadline), recall_endpoint(name, deadline) -> monotonic ns.
     rollouts reads the borrower's ledger: first_token(lease, deadline) and
-    work(lease) -> BorrowerWork.
+    work(lease) -> BorrowerWork. host confirms device release on the node:
+    host_pod_gone(virtual_uid) and gpu_idle(gpu_uuid).
     """
 
     def __init__(
-        self, kube, gateway, rollouts, *, slot, mechanism, serving, borrower, poll_s=0.25, clock=time
+        self, kube, gateway, rollouts, host, *, slot, mechanism, serving, borrower, poll_s=0.25, clock=time
     ):
         if mechanism not in (COLD_START, SNAPSHOT_RESTORE):
             raise ValueError(f"unknown mechanism {mechanism}")
         if (mechanism == SNAPSHOT_RESTORE) != bool(serving.get("restore_from")):
             raise ValueError("snapshot_restore needs restore_from; cold_start must not have it")
-        self.kube, self.gateway, self.rollouts = kube, gateway, rollouts
+        self.kube, self.gateway, self.rollouts, self.host = kube, gateway, rollouts, host
         self.slot, self.mechanism, self.serving, self.borrower = slot, mechanism, serving, borrower
         self.poll_s, self.clock = poll_s, clock
         self.generation = 0
         self.serving_name = self.serving_uid = self.borrower_name = self.borrower_uid = None
-        self.uids = {}
+        self.serving_gpu = self.borrower_gpu = None
+        self.uids, self.observed = {}, {}
 
     def adopt(self, serving_name):
         """Take over an already running serving pod as this slot's replica."""
@@ -44,6 +46,7 @@ class KubeBackend:
         if pod is None:
             raise RuntimeError(f"no pod {serving_name} to adopt")
         self.serving_name, self.serving_uid = serving_name, pod["metadata"]["uid"]
+        self.serving_gpu = self.kube.gpu_uuid(serving_name)
 
     def _until(self, condition, deadline, what):
         while not condition():
@@ -57,6 +60,22 @@ class KubeBackend:
         self.uids[name] = uid
         return uid
 
+    def _released(self, role, name, uid, gpu, deadline):
+        """Block until the node has released the GPU, recording each observation.
+
+        Three separate facts, each stamped when first seen: the virtual pod is
+        gone, the host pod for that UID is gone (kubelet), and NVML shows no
+        process on the GPU. Only then may the next pod be created.
+        """
+        checks = (
+            ("virtual_pod_gone", lambda: self.kube.pod(name) is None),
+            ("kubelet_released", lambda: self.host.host_pod_gone(uid)),
+            ("nvml_released", lambda: self.host.gpu_idle(gpu)),
+        )
+        for label, check in checks:
+            self._until(check, deadline, f"{role} {label}")
+            self.observed[f"{role}_{label}_ns"] = str(self.clock.monotonic_ns())
+
     # Lend
     def drain_serving(self, deadline):
         self.gateway.remove(self.serving_name)
@@ -64,8 +83,8 @@ class KubeBackend:
 
     def release_serving(self, deadline):
         self.kube.delete_pod(self.serving_name, self.serving_uid)
-        self._until(lambda: self.kube.pod(self.serving_name) is None, deadline, "serving pod removal")
-        self.serving_name = self.serving_uid = None
+        self._released("serving", self.serving_name, self.serving_uid, self.serving_gpu, deadline)
+        self.serving_name = self.serving_uid = self.serving_gpu = None
 
     def start_borrower(self, deadline):
         self.generation += 1
@@ -73,6 +92,7 @@ class KubeBackend:
         self.borrower_uid = self._start(name, self.borrower, "borrower")
         self.borrower_name = name  # set only once the UID is known
         self._until(lambda: self.kube.is_ready(self.borrower_name), deadline, "borrower readiness")
+        self.borrower_gpu = self.kube.gpu_uuid(self.borrower_name)
 
     def borrower_first_token(self, deadline):
         self.rollouts.first_token(self.borrower_name, deadline)
@@ -83,8 +103,8 @@ class KubeBackend:
         return self.rollouts.work(self.borrower_name)
 
     def wait_device_released(self, deadline):
-        self._until(lambda: self.kube.pod(self.borrower_name) is None, deadline, "borrower pod removal")
-        self.borrower_name = self.borrower_uid = None
+        self._released("borrower", self.borrower_name, self.borrower_uid, self.borrower_gpu, deadline)
+        self.borrower_name = self.borrower_uid = self.borrower_gpu = None
 
     def start_serving(self, deadline):
         name = f"{self.slot}-serve-{self.generation}"
@@ -93,6 +113,7 @@ class KubeBackend:
 
     def wait_engine_ready(self, deadline):
         self._until(lambda: self.kube.is_ready(self.serving_name), deadline, "serving readiness")
+        self.serving_gpu = self.kube.gpu_uuid(self.serving_name)
 
     def first_token(self, deadline):
         ip = self.kube.pod(self.serving_name)["status"]["podIP"]
@@ -103,7 +124,8 @@ class KubeBackend:
         return self.gateway.recall_endpoint(self.serving_name, deadline)
 
     def identity(self):
-        return dict(self.uids)
+        gpus = {"serving_gpu": self.serving_gpu or "", "borrower_gpu": self.borrower_gpu or ""}
+        return {**self.uids, **self.observed, **gpus}
 
     def cleanup(self):
         """Never leave a borrower holding the GPU after a failed cycle."""
