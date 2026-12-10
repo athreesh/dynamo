@@ -135,6 +135,9 @@ def test_clean_cycle_sequences_the_handoff(mechanism):
     assert result.work.trajectories_completed == 4  # read after the borrower exited, not at the delete
     restored = kube.pods["slot0-t-serve-1"]["m"]["metadata"].get("annotations")
     assert (restored is not None) == (mechanism == SNAPSHOT_RESTORE)
+    kube.stuck, backend.interrupted = {"borrower"}, lambda: True  # recalled while the borrower never gets ready
+    again = run_cycle(backend, "c2", lease_s=120, clock=clock)
+    assert again.outcome == s.OK and kube.log[-2:] == [("delete", "slot0-t-borrow-2"), ("apply", "slot0-t-serve-2")]
 
 
 def test_slow_serving_start_is_a_timeout_and_slot_can_cycle_again():

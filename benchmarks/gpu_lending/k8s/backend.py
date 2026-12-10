@@ -100,11 +100,11 @@ class KubeBackend:
         name = f"{self.slot}-borrow-{self.generation}"
         self.borrower_uid = self._start(name, self.borrower, "borrower")
         self.borrower_name = name  # set only once the UID is known
-        self._until(lambda: self.kube.is_ready(self.borrower_name), deadline, "borrower readiness")
+        self._until(lambda: self.interrupted() or self.kube.is_ready(name), deadline, "borrower readiness")
         self.borrower_gpu = self.kube.gpu_uuid(self.borrower_name)
         self.observed["borrower_gpu"] = self.borrower_gpu
 
-    interrupted = staticmethod(lambda: False)  # a caller may replace it to cut a borrower's start short
+    interrupted = staticmethod(lambda: False)  # a caller may replace it: a recall ends both borrower waits
 
     def borrower_first_token(self, deadline):
         self.rollouts.first_token(self.borrower_name, deadline, self.interrupted)
