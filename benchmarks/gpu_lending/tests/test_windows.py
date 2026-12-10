@@ -106,6 +106,7 @@ def test_recall_event_ends_the_lease_and_finish_calls_everything_back(loop):
     build, gateway = loop
     lending, slots, out = build()
     slots[0].state = windows.LENT  # as if lent earlier and still out
+    slots[0].backend.gateway.replicas.clear()
     gateway.in_flight["a"] = 40  # needs all four
     lending.tick(0)
     assert slots[0].recall.is_set()
@@ -124,6 +125,7 @@ def test_recalls_still_in_progress_count_toward_the_target(loop):
     lending, slots, out = build()
     for item in slots[1:]:
         item.state = windows.LENT  # three lent, one serving; none of the recalls below will finish
+        item.backend.gateway.replicas.clear()
     gateway.in_flight["a"] = 25  # hold 3: two more replicas are needed
     for second in range(4):
         lending.tick(second)
@@ -131,6 +133,20 @@ def test_recalls_still_in_progress_count_toward_the_target(loop):
     gateway.in_flight["a"] = 40  # hold 4: now the last one is needed too
     lending.tick(4)
     assert slots[3].recall.is_set()
+
+
+def test_a_routable_replica_counts_as_serving_while_its_cycle_is_still_finishing(loop):
+    build, gateway = loop
+    lending, slots, out = build()
+    slots[0].state, slots[0].thread = windows.LENT, object()  # recalled and routable; its cycle has not returned
+    slots[0].recall.set()
+    record = lending.tick(0)  # no demand: hold 1
+    # Counted as serving, it lets all three idle slots go (their cycles run inline here and return).
+    # Had it been counted as lent, only two could have gone.
+    assert len(records(out, "cycles.jsonl")) == 3 and record["serving"] == 4
+    backend = windows.WindowBackend.__new__(windows.WindowBackend)
+    backend.clock = types.SimpleNamespace(monotonic_ns=lambda: 42)
+    assert backend.wait_recall_endpoint(deadline=0.0) == 42  # no wait for per-recall evidence
 
 
 def test_a_failed_cycle_stops_further_lending_and_is_raised(loop, monkeypatch):
