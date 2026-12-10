@@ -45,7 +45,7 @@ def loop(tmp_path, monkeypatch):
 
 
 def records(path, name):
-    return [json.loads(line) for line in (path / name).read_text().splitlines()]
+    return [r for r in map(json.loads, (path / name).read_text().splitlines()) if "recovery" not in r]
 
 
 def test_controller_lends_idle_slots_and_keeps_what_demand_needs(loop):
@@ -100,6 +100,7 @@ def test_a_failed_cycle_stops_further_lending_and_is_raised(loop):
     try:
         lending.tick(0)
         assert isinstance(lending.failure, RuntimeError)
+        assert len(records(out, "cycles.jsonl")) == 1  # the attempt was written before recovery failed
         before = lending.count
         lending.tick(1)
         assert lending.count == before  # no new lease after a failure
