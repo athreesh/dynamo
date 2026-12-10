@@ -3,8 +3,7 @@
 
 """Request-level SLO, interval attainment, and the recall endpoint.
 
-Times are seconds on one clock. A request belongs to the interval in which it
-was sent, so an interval can be judged only once its requests have finished.
+Times are seconds on one clock. A request belongs to the interval it was sent in.
 """
 
 from dataclasses import dataclass
@@ -13,8 +12,9 @@ from dataclasses import dataclass
 @dataclass(frozen=True)
 class Slo:
     ttft_s: float
-    tpot_s: float  # mean seconds per output token after the first
+    tpot_s: float  # seconds per output token after the first
     target: float  # pool attainment an interval must reach, e.g. 0.99
+    slack_s: float = 0.0  # fixed allowance on generation time, so one stall cannot fail a three-token reply
 
 
 @dataclass
@@ -33,15 +33,12 @@ class Request:
             return False
         if self.first_s - self.send_s > slo.ttft_s:
             return False
-        return self.last_s - self.first_s <= (self.tokens - 1) * slo.tpot_s
+        return self.last_s - self.first_s <= slo.slack_s + (self.tokens - 1) * slo.tpot_s
 
 
 def attainment(requests, slo):
-    """Share of requests that met the SLO; None for an empty set."""
-    requests = list(requests)
-    if not requests:
-        return None
-    return sum(r.meets(slo) for r in requests) / len(requests)
+    """Share of a list of requests that met the SLO; None for an empty list."""
+    return sum(r.meets(slo) for r in requests) / len(requests) if requests else None
 
 
 def recall_endpoint(requests, slo, replica, not_before_s, covered_s, min_requests, interval_s=30.0):
