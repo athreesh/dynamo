@@ -45,17 +45,14 @@ def recall_endpoint(requests, slo, replica, not_before_s, covered_s, min_request
     """Start of the first interval in which the returned replica did its job.
 
     requests must be in send order. An interval qualifies when it opens with
-    a request routed to the replica, it holds more than
-    min_requests(start_s, end_s) requests (the most the pool, as it stood
-    during that interval, could serve within the SLO without that replica, so
-    the load needed it), every request routed to the replica met the SLO, and
-    the whole pool reached the SLO target. covered_s is how far the load has
-    run: an interval is judged only once it has fully elapsed under load, so
-    a request not yet sent can still disqualify it.
-
+    a request routed to the replica, holds more than min_requests(start_s,
+    end_s) requests (the most the pool, as it stood then, could serve within
+    the SLO without that replica), every request routed to the replica
+    succeeded, and both that replica's requests and the whole pool's reached
+    the SLO target. An interval is judged only once it has fully elapsed
+    under load (covered_s is how far the load has run).
     Returns (start_s, resume_s): start_s is None until an interval qualifies;
-    resume_s is where the next call may start (pass it as not_before_s with
-    only the requests sent since), because all before it is rejected for good.
+    resume_s is where the next call may start, with only the requests sent since.
     """
     end = 0
     for index, candidate in enumerate(requests):
@@ -66,10 +63,12 @@ def recall_endpoint(requests, slo, replica, not_before_s, covered_s, min_request
         while end < len(requests) and requests[end].send_s < limit_s:
             end += 1
         inside = requests[index:end]
-        if any(r.done and r.replica == replica and not r.meets(slo) for r in inside):
+        mine = [r for r in inside if r.replica == replica]
+        if any(r.done and not r.ok for r in mine):
             continue  # already disqualified, whatever is still in flight
         if limit_s > covered_s or not all(r.done for r in inside):
             return None, candidate.send_s
-        if len(inside) > min_requests(candidate.send_s, limit_s) and attainment(inside, slo) >= slo.target:
+        enough = len(inside) > min_requests(candidate.send_s, limit_s)
+        if enough and min(attainment(inside, slo), attainment(mine, slo)) >= slo.target:
             return candidate.send_s, candidate.send_s
     return None, max(not_before_s, covered_s - interval_s) if requests else not_before_s
