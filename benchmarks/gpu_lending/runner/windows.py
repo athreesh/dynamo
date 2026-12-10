@@ -5,9 +5,9 @@
 
 Once a second the loop measures demand, asks the hold controller (the same
 one the offline harvest model uses) how many GPUs serving must hold, and
-lends or recalls slots to match. With lending off it only records what the
-controller would have done, so the two arms of a pair run the same code and
-differ in nothing but the handoffs.
+releases or recalls slots to match. The control arm of a pair runs the same
+loop with ScaleOnlyBackend: serving scales down and back up identically, but
+a released GPU stays idle, so the pair differs only in the borrower.
 """
 
 import json
@@ -16,6 +16,7 @@ import time
 from dataclasses import asdict
 
 from ..cycle.machine import Clock, run_cycle
+from ..k8s.backend import KubeBackend
 from .cohort import audit, recover
 
 SERVING, LENT = "serving", "lent"
@@ -31,6 +32,22 @@ class LeaseClock(Clock):
         self.recall.wait(seconds)
 
 
+class ScaleOnlyBackend(KubeBackend):
+    """The lending-off control: the same scale-down and scale-up, with no borrower."""
+
+    def start_borrower(self, deadline):
+        pass
+
+    def borrower_first_token(self, deadline):
+        pass
+
+    def stop_borrower(self, deadline):
+        pass
+
+    def wait_device_released(self, deadline):
+        pass
+
+
 class Slot:
     def __init__(self, backend):
         self.backend, self.state = backend, SERVING
@@ -38,11 +55,11 @@ class Slot:
 
 
 class LendingLoop:
-    def __init__(self, slots, gateway, controller, *, slots_per_replica, out_dir, lending=True,
+    def __init__(self, slots, gateway, controller, *, slots_per_replica, out_dir,
                  max_lease_s=6 * 3600.0, recall_timeout_s=300.0, recover_timeout_s=600.0, cycle_clock=None):  # fmt: skip
         """slots_per_replica: requests in flight that one replica carries at its calibrated capacity."""
         self.slots, self.gateway, self.controller = slots, gateway, controller
-        self.slots_per_replica, self.out_dir, self.lending = slots_per_replica, out_dir, lending
+        self.slots_per_replica, self.out_dir = slots_per_replica, out_dir
         self.max_lease_s, self.recall_timeout_s, self.recover_timeout_s = max_lease_s, recall_timeout_s, recover_timeout_s
         self.cycle_clock, self.count, self.lock, self.failure = cycle_clock, 0, threading.Lock(), None
 
@@ -55,7 +72,7 @@ class LendingLoop:
         hold = max(1, self.controller.update(t_s, demand))  # never lend the last replica
         serving = [s for s in self.slots if s.state == SERVING]
         lent = [s for s in self.slots if s.state == LENT and not s.recall.is_set()]
-        if self.lending and self.failure is None:
+        if self.failure is None:
             for slot in lent[: max(0, hold - len(serving))]:
                 slot.recall.set()  # demand needs it back
             idle = [s for s in serving if s.thread is None]

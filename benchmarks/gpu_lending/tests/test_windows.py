@@ -26,22 +26,38 @@ class InstantThread:
         pass
 
 
+def control_backend(clock, number):
+    """A lending-off slot: the same fakes as the lending arm, with the scale-only back end."""
+    lending = make_backend(clock, types.SimpleNamespace(rate_rps=0.0), number)
+    backend = windows.ScaleOnlyBackend(
+        lending.kube, lending.gateway, lending.rollouts, lending.host, slot=f"slot{number}",
+        mechanism=lending.mechanism, serving=lending.serving, borrower=None, run_id="t", clock=clock,
+    )  # fmt: skip
+    backend.adopt(lending.serving_name)
+    return backend
+
+
 @pytest.fixture
 def loop(tmp_path, monkeypatch):
     monkeypatch.setattr(windows.threading, "Thread", InstantThread)
-    clock, load = Clock(), types.SimpleNamespace(rate_rps=0.0)
-    slots = [windows.Slot(make_backend(clock, load, n)) for n in range(4)]
     gateway = types.SimpleNamespace(in_flight={"a": 0})
-    for item in slots:
-        item.backend.gateway.in_flight = gateway.in_flight
 
     def build(lending=True):
-        return windows.LendingLoop(
+        clock = Clock()
+        load = types.SimpleNamespace(rate_rps=0.0)
+        backends = [make_backend(clock, load, n) if lending else control_backend(clock, n) for n in range(4)]
+        slots = [windows.Slot(b) for b in backends]
+        for item in slots:
+            item.backend.gateway.in_flight = gateway.in_flight
+        out = tmp_path / ("on" if lending else "off")
+        out.mkdir(exist_ok=True)
+        made = windows.LendingLoop(
             slots, gateway, HoldController(capacity=4, margin=0.1, window_s=3), slots_per_replica=10,
-            out_dir=str(tmp_path), lending=lending, max_lease_s=120, cycle_clock=clock,
+            out_dir=str(out), max_lease_s=120, cycle_clock=clock,
         )  # fmt: skip
+        return made, slots, out
 
-    return build, gateway, slots, tmp_path
+    return build, gateway
 
 
 def records(path, name):
@@ -49,8 +65,8 @@ def records(path, name):
 
 
 def test_controller_lends_idle_slots_and_keeps_what_demand_needs(loop):
-    build, gateway, slots, out = loop
-    lending = build()
+    build, gateway = loop
+    lending, slots, out = build()
     gateway.in_flight["a"] = 25  # 2.5 replicas' worth: hold = ceil(2.75) = 3
     record = lending.tick(0)
     assert (record["demand_gpus"], record["hold"]) == (2.5, 3)
@@ -63,18 +79,32 @@ def test_controller_lends_idle_slots_and_keeps_what_demand_needs(loop):
     assert len(records(out, "cycles.jsonl")) > 1
 
 
-def test_lending_off_records_the_controller_but_never_lends(loop):
-    build, gateway, slots, out = loop
-    off = build(lending=False)
-    for second in range(5):
-        off.tick(second)
-    assert [r["hold"] for r in records(out, "control.jsonl")] == [1] * 5
-    assert not (out / "cycles.jsonl").exists() and all(item.state == windows.SERVING for item in slots)
+def test_both_arms_scale_the_same_and_only_the_lending_arm_starts_a_borrower(loop):
+    build, gateway = loop
+    seen = {}
+    for arm in (True, False):
+        made, slots, out = build(lending=arm)
+        for second, in_flight in enumerate([25, 25, 0, 0, 0, 0, 0, 35]):
+            gateway.in_flight["a"] = in_flight
+            made.tick(second)
+        cycles = records(out, "cycles.jsonl")
+        created = [name for item in slots for kind, name in item.backend.kube.log if kind == "apply"]
+        seen[arm] = {
+            "holds": [r["hold"] for r in records(out, "control.jsonl")],
+            "scale_downs": len(cycles),
+            "ok": all(c["cycle"]["outcome"] == s.OK for c in cycles),
+            "borrowers": sum("borrow" in name for name in created),
+            "work": sum(c["cycle"]["work"]["tokens_completed"] for c in cycles),
+        }
+    on, off = seen[True], seen[False]
+    assert on["holds"] == off["holds"] and on["scale_downs"] == off["scale_downs"] > 0 and on["ok"] and off["ok"]
+    assert on["borrowers"] == on["scale_downs"] and on["work"] > 0
+    assert off["borrowers"] == 0 and off["work"] == 0  # the control releases the GPU and leaves it idle
 
 
-def test_recall_event_ends_the_lease_and_finish_calls_everything_back(loop, monkeypatch):
-    build, gateway, slots, out = loop
-    lending = build()
+def test_recall_event_ends_the_lease_and_finish_calls_everything_back(loop):
+    build, gateway = loop
+    lending, slots, out = build()
     slots[0].state = windows.LENT  # as if lent earlier and still out
     gateway.in_flight["a"] = 40  # needs all four
     lending.tick(0)
@@ -89,22 +119,19 @@ def test_recall_event_ends_the_lease_and_finish_calls_everything_back(loop, monk
     assert waited == [120]
 
 
-def test_a_failed_cycle_stops_further_lending_and_is_raised(loop):
-    build, gateway, slots, out = loop
-    lending = build()
+def test_a_failed_cycle_stops_further_lending_and_is_raised(loop, monkeypatch):
+    build, gateway = loop
+    lending, slots, out = build()
 
     def broken(*args, **kwargs):
         raise RuntimeError("recovery failed")
 
-    windows.recover, original = broken, windows.recover
-    try:
-        lending.tick(0)
-        assert isinstance(lending.failure, RuntimeError)
-        assert len(records(out, "cycles.jsonl")) == 1  # the attempt was written before recovery failed
-        before = lending.count
-        lending.tick(1)
-        assert lending.count == before  # no new lease after a failure
-        with pytest.raises(RuntimeError, match="recovery failed"):
-            lending.finish()
-    finally:
-        windows.recover = original
+    monkeypatch.setattr(windows, "recover", broken)
+    lending.tick(0)
+    assert isinstance(lending.failure, RuntimeError)
+    assert len(records(out, "cycles.jsonl")) == 1  # the attempt was written before recovery failed
+    before = lending.count
+    lending.tick(1)
+    assert lending.count == before  # no new lease after a failure
+    with pytest.raises(RuntimeError, match="recovery failed"):
+        lending.finish()
