@@ -12,7 +12,10 @@ finished with it), and NVML shows no compute process on the GPU.
 import json
 
 VIRTUAL_UID = "vcluster.loft.sh/uid"
-APPS_QUERY = ("nvidia-smi", "--query-compute-apps=gpu_uuid,pid", "--format=csv,noheader")
+QUERY = (
+    "nvidia-smi --query-gpu=uuid --format=csv,noheader && echo --- && "
+    "nvidia-smi --query-compute-apps=gpu_uuid,pid --format=csv,noheader"
+)
 
 
 class HostObserver:
@@ -27,5 +30,13 @@ class HostObserver:
         return not any(p["metadata"].get("annotations", {}).get(VIRTUAL_UID) == virtual_uid for p in items)
 
     def gpu_idle(self, gpu_uuid):
-        out = self.nvml_kube.kubectl("exec", self.nvml_pod, "-c", self.nvml_container, "--", *APPS_QUERY)
-        return not any(line.split(",")[0].strip() == gpu_uuid for line in out.splitlines())
+        """True when NVML lists the GPU and no compute process on it.
+
+        A GPU the observer cannot see raises: an empty process list would
+        otherwise pass for release evidence about a device never observed.
+        """
+        out = self.nvml_kube.kubectl("exec", self.nvml_pod, "-c", self.nvml_container, "--", "sh", "-c", QUERY)
+        gpus, _, apps = out.partition("---")
+        if gpu_uuid not in {line.strip() for line in gpus.splitlines()}:
+            raise RuntimeError(f"observer {self.nvml_pod} cannot see GPU {gpu_uuid}")
+        return not any(line.split(",")[0].strip() == gpu_uuid for line in apps.splitlines())

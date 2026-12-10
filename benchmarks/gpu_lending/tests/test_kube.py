@@ -88,11 +88,14 @@ def test_failed_kubectl_raises_and_failed_pod_is_not_ready():
 
 def test_host_observer_matches_the_virtual_uid_and_the_gpu():
     host_pods = json.dumps({"items": [{"metadata": {"annotations": {"vcluster.loft.sh/uid": "u1"}}}, {"metadata": {}}]})
-    apps = "GPU-aaa, 100\nGPU-bbb, 200\n"
+    seen = "GPU-aaa\nGPU-bbb\nGPU-ccc\n---\nGPU-aaa, 100\nGPU-bbb, 200\n"
     host = Kube("/host", "hns", run=fake_run([(0, host_pods), (0, host_pods)], []))
     calls = []
-    nvml = Kube("/v", "snapshot", run=fake_run([(0, apps), (0, apps)], calls))
+    nvml = Kube("/v", "snapshot", run=fake_run([(0, seen)] * 3, calls))
     observer = HostObserver(host, nvml, "agent-x", "agent")
     assert observer.host_pod_gone("u1") is False and observer.host_pod_gone("u2") is True
-    assert observer.gpu_idle("GPU-bbb") is False and observer.gpu_idle("GPU-ccc") is True
+    assert observer.gpu_idle("GPU-bbb") is False  # visible and busy
+    assert observer.gpu_idle("GPU-ccc") is True  # visible and idle
+    with pytest.raises(RuntimeError, match="cannot see GPU GPU-zzz"):
+        observer.gpu_idle("GPU-zzz")  # not visible: no evidence either way
     assert calls[0][0][5:9] == ["exec", "agent-x", "-c", "agent"]
