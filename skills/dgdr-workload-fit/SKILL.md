@@ -106,6 +106,13 @@ k create --dry-run=server -f request.yaml && k create -f request.yaml
 Admission rejects mismatches (recipe `--model` vs `spec.model`, mixed RoPE between workers); fix
 the input, not the output.
 
+**No recipe for the model.** `spec.baseline` is optional. Leave it out: set the model and trace in a
+copy of the search file and create it with the Planner block, as `evalkit/model_check.sh request`
+does without a RECIPE argument. There is then no delta to report. Do not borrow another model's
+recipe as the baseline. Check the copied search file's engine overrides before you use it: the
+examples pin Qwen3-32B's 131,072-token context and YaRN. Set `context_length` from the new model's
+`config.json` and the trace's longest request, or drop the override.
+
 ### 3. Read the result
 
 ```bash
@@ -122,7 +129,10 @@ for c in $(k get dgdrrun <run> -o jsonpath='{.status.candidateRefs[*].name}'); d
 done
 ```
 
-Pick, in order: (1) drop Candidates under the user's SLA-attainment target (ask; 99% if they have
+Wait for the Run to reach `Succeeded` before ranking: Candidates are published provisionally and
+can disappear while it runs. Rank on the unrounded metrics, and read SLA attainment as
+`goodput_completed_requests / completed_requests` (`evalkit/pick.sh` floors both for display, so
+check close calls by hand). Pick, in order: (1) drop Candidates under the user's SLA-attainment target (ask; 99% if they have
 none); (2) rank by goodput per GPU; (3) treat gaps under ~2% as a tie (seed noise); (4) break a tie
 by preferring a shape the Planner can scale in small steps within `max_gpu_budget` (agg TP4×2
 over TP8×1). The recipe itself is only `status.baseline`, not a deployable Candidate: if it wins,
@@ -151,6 +161,13 @@ exits 0. Do not expect the live spec to stay equal: the Planner writes `replicas
 it scales, often within seconds of Ready; compare the live spec ignoring those `replicas`.
 Then a streaming and a non-streaming request through the frontend, and a replay of a slice of the
 trace from a client Pod. Write measured TTFT/ITL/goodput next to the Candidate's simulated metrics.
+Commands for that: `examples/dgdr-planner/evalkit/` (`README.md`; `smoke.py`, `replay.py`,
+`phases.py`, `monitor.sh` and `gpuhours.py`). The kit names its client Pod `e2e-client`; rename it if the
+user gave you a name prefix. Its synthetic prompt text can retokenize up to ~2% longer than the
+trace, so clip the trace below the context limit with that margin.
+
+**GPU-hour guard.** Start `monitor.sh` when you create the DGD and stop at the user's GPU-hour
+budget, whatever the state. A 15-minute replay on 8 GPUs is 2 GPU-h before startup time.
 Select this DGD's Pods with `nvidia.com/dynamo-graph-deployment-name=<dgd>`; component names
 change across a re-fit (`worker` becomes `prefill`/`decode`), and an agg worker is labelled
 `dynamo-component-type=decode`. Stop background helpers by saved PID: `pkill -f <pattern>`
@@ -161,7 +178,10 @@ also matches the shell that runs it.
 The Candidate already carries the Planner (from `spec.planner`), seeded with DGDR's perf model.
 Check its log: `Initialized AIS engine perf model ... source=aic readiness=ready` before any
 traffic, and decision lines with Ready counts. Size expectations with the measured scale-up time
-in known-issues (a new replica is minutes, not seconds).
+in known-issues (a new replica is minutes, not seconds). Watch for two failure modes (known-issues,
+Planner): it scales down at idle, before traffic arrives, and it can revert a scale-up before the
+new replica is Ready. On sparse traffic the first one can drop the SLA badly; compare against the
+same Candidate without the Planner (`STATIC=1`) before you claim it helps.
 
 ### 7. Re-fit from live traffic (approval gate)
 
@@ -185,6 +205,23 @@ DGD: keep traffic off it while the user decides, and tell them it holds its GPUs
 re-fit baseline is the live spec, including the replicas the Planner had when you ran `request`.
 Without `--recreate` apply refuses a topology change; with it, it deletes and recreates the DGD
 (outage). After the rollout, measure again as in step 5.
+
+- The window: `cut --minutes` takes the most recent traffic, warm-up included. Cut a window that
+  covers the load you want to fit.
+- An empty diff is a result: the live shape is already the best eligible point. `apply` then
+  reports success with no change.
+- Under a scaling adapter (the Planner owns the workers), the operator rejects a diff that writes
+  worker `replicas` ("cannot be modified directly when scaling adapter is enabled"). Apply only the
+  non-replica changes, or recreate with the user's approval.
+- After an apply, check readiness on the current `metadata.generation` and the Ready condition,
+  with no terminating Pods. A state-only check can still see the previous generation.
+- `refit.py cut` names its helper Pods itself; rename them if the user gave you a name prefix.
+
+### 8. Tear down
+
+When the measurements are done: delete the DGD, the Requests and the client Pod, wait until no
+Pod of the DGD remains, and record the GPU-hours from `monitor.tsv` (`evalkit/model_check.sh down`
+does all of this for the DGD). List what is left in the namespace and say it.
 
 ## Evidence
 
