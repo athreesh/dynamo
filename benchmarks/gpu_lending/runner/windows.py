@@ -210,6 +210,8 @@ def main(argv=None):
                 raise failure[0]
 
     asyncio.run(serve())
+    requests.close()
+    open(f"{a.out}/complete", "x").close()  # only a window that ran to the end without a failure counts
 
 
 if __name__ == "__main__":
