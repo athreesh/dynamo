@@ -69,11 +69,17 @@ func rolloutPacingEnabled(dgd *nvidiacomv1beta1.DynamoGraphDeployment) bool {
 }
 
 // rolloutPacingDeadline returns when Planner pacing of the current rolling
-// update ends, and false while the update has no recorded start time. An
-// unparsable or non-positive deadline annotation uses the default.
+// update ends, and false while the update has no recorded start time. A start
+// time is only read from a Pending or InProgress status: on the first step of
+// a new update the status still holds the previous, completed update's start
+// time, which must not count against this one. An unparsable or non-positive
+// deadline annotation uses the default.
 func rolloutPacingDeadline(dgd *nvidiacomv1beta1.DynamoGraphDeployment) (time.Time, bool) {
 	rollingUpdate := dgd.Status.RollingUpdate
 	if rollingUpdate == nil || rollingUpdate.StartTime == nil {
+		return time.Time{}, false
+	}
+	if rollingUpdate.Phase != nvidiacomv1beta1.RollingUpdatePhasePending && rollingUpdate.Phase != nvidiacomv1beta1.RollingUpdatePhaseInProgress {
 		return time.Time{}, false
 	}
 	limit := defaultRolloutPacingDeadline

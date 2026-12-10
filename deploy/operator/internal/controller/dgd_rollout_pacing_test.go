@@ -101,6 +101,7 @@ func TestRolloutPacingFloor(t *testing.T) {
 		expectNew   int32
 		expectedWhy string
 		limited     bool
+		phase       nvidiacomv1beta1.RollingUpdatePhase
 	}{
 		{
 			name: "T1 the floor removes at most 2 of 10 old replicas", optIn: true, decision: &valid,
@@ -160,6 +161,11 @@ func TestRolloutPacingFloor(t *testing.T) {
 			rolloutAge: 2 * time.Hour, base: "1",
 			old: 10, oldOK: 10, expectOld: 7, expectNew: 0, expectedWhy: rolloutPacingDeadlinePassed,
 		},
+		{
+			name: "the previous completed rollout's start time sets no deadline on the first step", optIn: true,
+			rolloutAge: 2 * time.Hour, phase: nvidiacomv1beta1.RollingUpdatePhaseCompleted,
+			old: 10, oldOK: 10, expectOld: 8, expectNew: 0, expectedWhy: rolloutPacingDecisionMissing, limited: true,
+		},
 	}
 
 	for _, tt := range tests {
@@ -183,7 +189,7 @@ func TestRolloutPacingFloor(t *testing.T) {
 				dgd.Annotations[KubeAnnotationRolloutPacingFallbackMaxUnavailable] = tt.fallback
 			}
 			dgd.Status.RollingUpdate = &nvidiacomv1beta1.RollingUpdateStatus{
-				Phase:     nvidiacomv1beta1.RollingUpdatePhaseInProgress,
+				Phase:     cmp.Or(tt.phase, nvidiacomv1beta1.RollingUpdatePhaseInProgress),
 				StartTime: ptr.To(metav1.NewTime(now.Add(-tt.rolloutAge - time.Minute))),
 			}
 			newHash := betaDGDWorkersSpecHash(t, dgd)
@@ -327,7 +333,7 @@ func TestRolloutPacingWakeup(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			dgd := &nvidiacomv1beta1.DynamoGraphDeployment{}
-			dgd.Status.RollingUpdate = &nvidiacomv1beta1.RollingUpdateStatus{StartTime: tt.startTime}
+			dgd.Status.RollingUpdate = &nvidiacomv1beta1.RollingUpdateStatus{Phase: nvidiacomv1beta1.RollingUpdatePhaseInProgress, StartTime: tt.startTime}
 			wakeup, ok := rolloutPacingWakeup(dgd, tt.pacing, now)
 			assert.Equal(t, tt.expectOK, ok)
 			assert.Equal(t, tt.expect, wakeup)
