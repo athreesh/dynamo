@@ -49,15 +49,17 @@ def window(requests, start_s, end_s):
     return [r for r in requests if start_s <= r.send_s < end_s]
 
 
-def recall_endpoint(requests, slo, replica, not_before_s, interval_s=30.0):
+def recall_endpoint(requests, slo, replica, not_before_s, covered_s, interval_s=30.0):
     """Start of the first interval in which the returned replica did its job.
 
     An interval qualifies when it opens with a request routed to the replica
     (so load needed it), every request routed to it in the interval succeeded
-    within the SLO, and the whole pool reached the SLO target. Returns
-    (start_s, None) for the first qualifying interval, (None, "pending") when
-    an earlier candidate cannot be judged until its requests finish, and
-    (None, "none") when no candidate qualifies yet.
+    within the SLO, and the whole pool reached the SLO target. covered_s is
+    how far the load has run: an interval is judged only once it has fully
+    elapsed under load, so a request not yet sent can still disqualify it.
+    Returns (start_s, None) for the first qualifying interval, (None,
+    "pending") when an earlier candidate cannot be judged yet, and (None,
+    "none") when no candidate qualifies.
     """
     requests = sorted(requests, key=lambda r: r.send_s)
     for candidate in requests:
@@ -67,7 +69,7 @@ def recall_endpoint(requests, slo, replica, not_before_s, interval_s=30.0):
         mine = [r for r in inside if r.replica == replica]
         if any(r.done and not r.meets(slo) for r in mine):
             continue  # already disqualified, whatever is still in flight
-        if not all(r.done for r in inside):
+        if candidate.send_s + interval_s > covered_s or not all(r.done for r in inside):
             return None, "pending"
         if attainment(inside, slo) >= slo.target:
             return candidate.send_s, None
