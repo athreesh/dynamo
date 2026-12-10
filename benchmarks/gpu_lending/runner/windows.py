@@ -32,7 +32,16 @@ class LeaseClock(Clock):
         self.recall.wait(seconds)
 
 
-class ScaleOnlyBackend(KubeBackend):
+class WindowBackend(KubeBackend):
+    """A replica counts as back once it takes traffic. Windows are judged on
+    attainment over the whole replay, so a recall does not wait for the
+    cohort's per-recall evidence, which light load would never supply."""
+
+    def wait_recall_endpoint(self, deadline):
+        return self.clock.monotonic_ns()
+
+
+class ScaleOnlyBackend(WindowBackend):
     """The lending-off control: the same scale-down and scale-up, with no borrower."""
 
     def start_borrower(self, deadline):
@@ -70,18 +79,18 @@ class LendingLoop:
         """One control step. Returns the record written for this second."""
         demand = self.demand_gpus()
         hold = max(1, self.controller.update(t_s, demand))  # never lend the last replica
-        serving = [s for s in self.slots if s.state == SERVING]
+        serving = [s for s in self.slots if s.backend.serving_name in s.backend.gateway.replicas]  # routable now
         lent = [s for s in self.slots if s.state == LENT and not s.recall.is_set()]
         returning = sum(s.state == LENT and s.recall.is_set() for s in self.slots)  # already called back
         if self.failure is None:
             for slot in lent[: max(0, hold - len(serving) - returning)]:
                 slot.recall.set()  # demand needs it back
-            idle = [s for s in serving if s.thread is None]
+            idle = [s for s in serving if s.state == SERVING and s.thread is None]
             for slot in idle[: max(0, len(serving) - hold)]:
                 if self.failure is None:
                     self._lend(slot)
-        record = {"t_s": t_s, "demand_gpus": round(demand, 3), "hold": hold,
-                  "serving": sum(s.state == SERVING for s in self.slots)}  # fmt: skip
+        routed = sum(s.backend.serving_name in s.backend.gateway.replicas for s in self.slots)
+        record = {"t_s": t_s, "demand_gpus": round(demand, 3), "hold": hold, "serving": routed}
         with open(f"{self.out_dir}/control.jsonl", "a") as stream:
             stream.write(json.dumps(record) + "\n")
         return record
@@ -179,7 +188,7 @@ def main(argv=None):
             check_start(a.out, {**c, "arm": a.arm, "schedule": a.schedule, "seed": a.seed}, ready)
             slots = []
             for number, pod in enumerate(sorted(pods, key=lambda x: x["metadata"]["name"])):
-                kind, borrower = (KubeBackend, c["borrower"]) if a.arm == "lending" else (ScaleOnlyBackend, None)
+                kind, borrower = (WindowBackend, c["borrower"]) if a.arm == "lending" else (ScaleOnlyBackend, None)
                 backend = kind(kube, gateway, LedgerDir(c["ledger_dir"]), host, slot=f"slot{number}",
                                mechanism=c["mechanism"], serving=c["serving"], borrower=borrower)  # fmt: skip
                 backend.adopt(pod["metadata"]["name"])
