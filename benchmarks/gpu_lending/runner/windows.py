@@ -72,8 +72,9 @@ class LendingLoop:
         hold = max(1, self.controller.update(t_s, demand))  # never lend the last replica
         serving = [s for s in self.slots if s.state == SERVING]
         lent = [s for s in self.slots if s.state == LENT and not s.recall.is_set()]
+        returning = sum(s.state == LENT and s.recall.is_set() for s in self.slots)  # already called back
         if self.failure is None:
-            for slot in lent[: max(0, hold - len(serving))]:
+            for slot in lent[: max(0, hold - len(serving) - returning)]:
                 slot.recall.set()  # demand needs it back
             idle = [s for s in serving if s.thread is None]
             for slot in idle[: max(0, len(serving) - hold)]:

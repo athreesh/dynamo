@@ -119,6 +119,20 @@ def test_recall_event_ends_the_lease_and_finish_calls_everything_back(loop):
     assert waited == [120]
 
 
+def test_recalls_still_in_progress_count_toward_the_target(loop):
+    build, gateway = loop
+    lending, slots, out = build()
+    for item in slots[1:]:
+        item.state = windows.LENT  # three lent, one serving; none of the recalls below will finish
+    gateway.in_flight["a"] = 25  # hold 3: two more replicas are needed
+    for second in range(4):
+        lending.tick(second)
+    assert [item.recall.is_set() for item in slots[1:]] == [True, True, False]  # not a third on later ticks
+    gateway.in_flight["a"] = 40  # hold 4: now the last one is needed too
+    lending.tick(4)
+    assert slots[3].recall.is_set()
+
+
 def test_a_failed_cycle_stops_further_lending_and_is_raised(loop, monkeypatch):
     build, gateway = loop
     lending, slots, out = build()
