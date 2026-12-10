@@ -48,9 +48,9 @@ def recall_endpoint(requests, slo, replica, not_before_s, covered_s, min_request
     a request routed to the replica, holds more than min_requests(start_s,
     end_s) requests (the most the pool, as it stood then, could serve within
     the SLO without that replica), every request routed to the replica
-    succeeded at full length, and both that replica's requests and the whole pool's reached
-    the SLO target. An interval is judged only once it has fully elapsed
-    under load (covered_s is how far the load has run).
+    succeeded at full length, and the whole pool, that replica included,
+    reached the SLO target. An interval is judged only once it has fully
+    elapsed under load (covered_s is how far the load has run).
     Returns (start_s, resume_s): start_s is None until an interval qualifies;
     resume_s is where the next call may start, with only the requests sent since.
     """
@@ -69,6 +69,6 @@ def recall_endpoint(requests, slo, replica, not_before_s, covered_s, min_request
         if limit_s > covered_s or not all(r.done for r in inside):
             return None, candidate.send_s
         enough = len(inside) > min_requests(candidate.send_s, limit_s)
-        if enough and min(attainment(inside, slo), attainment(mine, slo)) >= slo.target:
+        if enough and attainment(inside, slo) >= slo.target:
             return candidate.send_s, candidate.send_s
     return None, max(not_before_s, covered_s - interval_s) if requests else not_before_s
