@@ -63,6 +63,7 @@ class Gateway:
         self.lock = threading.Lock()
         self.replicas, self.in_flight, self.added_s = {}, {}, {}
         self.requests = []
+        self.ended_s = None  # when the schedule ran out; later time is not under load
 
     # Called by the lending back end.
     def add(self, name, ip):
@@ -92,7 +93,8 @@ class Gateway:
         while True:
             with self.lock:
                 snapshot = list(self.requests)
-            start_s, _ = slo_module.recall_endpoint(snapshot, self.slo, name, self.added_s[name])
+            covered_s = time.monotonic() if self.ended_s is None else self.ended_s
+            start_s, _ = slo_module.recall_endpoint(snapshot, self.slo, name, self.added_s[name], covered_s)
             if start_s is not None:
                 return int(start_s * 1e9)
             if time.monotonic() >= deadline:
@@ -128,10 +130,11 @@ class Gateway:
 
     async def run(self, schedule):
         """schedule: (offset_s, context_tokens, output_tokens) in time order."""
-        start, tasks = time.monotonic(), []
+        start, tasks, self.ended_s = time.monotonic(), [], None
         for offset_s, context_tokens, output_tokens in schedule:
             delay = start + offset_s - time.monotonic()
             if delay > 0:
                 await asyncio.sleep(delay)
             tasks.append(asyncio.create_task(self._one(context_tokens, output_tokens)))
+        self.ended_s = time.monotonic()
         await asyncio.gather(*tasks)
