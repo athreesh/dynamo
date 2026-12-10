@@ -14,6 +14,7 @@ for another DGD generation. Writes are compare-and-swap on the DGDSA's
 
 import json
 import logging
+import math
 from collections.abc import Callable, Mapping
 from datetime import datetime, timedelta, timezone
 from typing import Protocol
@@ -23,6 +24,11 @@ from kubernetes.client import ApiException
 ROLLOUT_PACING_ANNOTATION = "nvidia.com/rollout-pacing"
 ROLLOUT_PACING_PLANNER = "planner"
 ROLLOUT_PACING_DECISION_ANNOTATION = "nvidia.com/rollout-pacing-decision"
+# Share of a replica's capacity the floor plans to use, set on the DGD.
+ROLLOUT_PACING_FLOOR_UTILIZATION_ANNOTATION = (
+    "nvidia.com/rollout-pacing-floor-utilization"
+)
+DEFAULT_FLOOR_UTILIZATION = 0.9
 # A decision outlives two missed Planner intervals before the operator ignores it.
 DECISION_LIFETIME_INTERVALS = 3
 CAS_ATTEMPTS = 3
@@ -65,6 +71,21 @@ def paced_rollout_generation(deployment: Mapping) -> int | None:
         return None
     generation = metadata.get("generation")
     return generation if isinstance(generation, int) else None
+
+
+def floor_utilization(deployment: Mapping) -> float:
+    """Return the DGD's floor utilization in (0, 1], or the default when the
+    annotation is absent or invalid."""
+    annotations = (deployment.get("metadata") or {}).get("annotations") or {}
+    raw = annotations.get(ROLLOUT_PACING_FLOOR_UTILIZATION_ANNOTATION)
+    try:
+        value = DEFAULT_FLOOR_UTILIZATION if raw is None else float(raw)
+    except (TypeError, ValueError):
+        value = math.nan
+    if not 0 < value <= 1:
+        logger.warning("Ignoring floor utilization %r: not in (0, 1]", raw)
+        return DEFAULT_FLOOR_UTILIZATION
+    return value
 
 
 def decision_payload(

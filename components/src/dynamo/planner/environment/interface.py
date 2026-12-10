@@ -12,7 +12,7 @@ from __future__ import annotations
 
 from typing import Optional, Protocol
 
-from dynamo.planner.config.defaults import TargetReplica
+from dynamo.planner.config.defaults import PoolDemand, TargetReplica
 from dynamo.planner.core.types import (
     BatchDrainLimitDecision,
     BatchSchedulingObservation,
@@ -96,6 +96,9 @@ class PlannerEnvironment(Protocol):
         self, targets: list[TargetReplica], blocking: bool = False
     ) -> None:
         pass
+
+    def publish_rollout_floors(self, demands: list[PoolDemand]) -> None:
+        """Publish each pool's serving demand as its paced-rollout floor."""
 
     async def apply_batch_drain_limits(
         self, decisions: list[BatchDrainLimitDecision]

@@ -17,6 +17,7 @@ import asyncio
 import copy
 import json
 import logging
+import math
 import os
 import uuid
 from collections.abc import Mapping
@@ -26,7 +27,7 @@ from typing import Optional
 
 from kubernetes.client import ApiException
 
-from dynamo.planner.config.defaults import SubComponentType, TargetReplica
+from dynamo.planner.config.defaults import PoolDemand, SubComponentType, TargetReplica
 from dynamo.planner.connectors.base import PlannerConnector
 from dynamo.planner.connectors.clients.kubernetes_api import (
     DYNAMO_COMPONENT_LABEL,
@@ -44,6 +45,7 @@ from dynamo.planner.connectors.mdc import (
     worker_info_from_mdc,
 )
 from dynamo.planner.connectors.rollout_pacing import (
+    floor_utilization,
     paced_rollout_generation,
     publish_rollout_floors,
 )
@@ -1460,12 +1462,12 @@ class KubernetesConnector(PlannerConnector):
             )
 
     def publish_rollout_floors(
-        self, target_replicas: list[TargetReplica], interval_s: float
+        self, demands: list[PoolDemand], interval_s: float
     ) -> list[str]:
-        """Publish each scaled worker's target as its paced-rollout floor.
+        """Publish each adapter-scaled worker's paced-rollout floor.
 
-        Planner's target for the next interval is the replica count its demand
-        forecast needs, so it doubles as ``minServing`` (requirements §6.1).
+        ``minServing`` serves the pool's demand at the DGD's floor utilization
+        (requirements §6.1), apart from ``throughput_target_utilization``.
         Publishes nothing unless the DGD opted into Planner pacing and its
         rolling update is InProgress.
         """
@@ -1473,15 +1475,16 @@ class KubernetesConnector(PlannerConnector):
         generation = paced_rollout_generation(deployment)
         if generation is None:
             return []
+        utilization = floor_utilization(deployment)
         floors: dict[str, int] = {}
-        for target in target_replicas:
+        for demand in demands:
             service = get_component_from_type_or_name(
                 deployment,
-                target.sub_component_type,
-                component_name=target.component_name,
+                demand.sub_component_type,
+                component_name=demand.component_name,
             )
             if "scalingAdapter" in service.service:
-                floors[service.name] = target.desired_replicas
+                floors[service.name] = math.ceil(demand.replicas / utilization)
         return publish_rollout_floors(
             self.kube_api,
             self.graph_deployment_name,

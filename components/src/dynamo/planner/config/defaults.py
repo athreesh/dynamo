@@ -151,3 +151,11 @@ class TargetReplica(BaseModel):
     sub_component_type: SubComponentType
     component_name: Optional[str] = None
     desired_replicas: int
+
+
+class PoolDemand(BaseModel):
+    """max(predicted, observed request rate) / per-replica capacity, unrounded."""
+
+    sub_component_type: SubComponentType
+    component_name: Optional[str] = None
+    replicas: float
