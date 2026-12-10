@@ -61,7 +61,17 @@ class Kube:
         return done.stdout
 
     def apply(self, manifest):
-        return self.kubectl("apply", "-f", "-", stdin=json.dumps(manifest))
+        """Apply a manifest and return the object the API server stored."""
+        return json.loads(self.kubectl("apply", "-f", "-", "-o", "json", stdin=json.dumps(manifest)))
+
+    def create(self, manifest):
+        """Create an object that must not exist yet and return its UID.
+
+        The UID comes from the create response itself, so the caller never
+        holds a name without the UID needed to delete it safely.
+        """
+        out = self.kubectl("create", "-f", "-", "-o", "json", stdin=json.dumps(manifest))
+        return json.loads(out)["metadata"]["uid"]
 
     def pod(self, name):
         """The pod as a dict, or None when it does not exist."""
@@ -83,8 +93,11 @@ class Kube:
 
         The UID travels as a delete precondition, so the API server refuses
         the request when a same-name replacement has taken the pod's place.
-        Returns False when no pod of that name exists.
+        Returns False when no pod of that name exists. A delete without a
+        UID would be unconditional, so it is refused before any request.
         """
+        if not uid or not isinstance(uid, str):
+            raise ValueError(f"refusing to delete pod {name} without its UID")
         options = {"kind": "DeleteOptions", "apiVersion": "v1", "preconditions": {"uid": uid}}
         path = f"/api/v1/namespaces/{self.namespace}/pods/{name}"
         try:

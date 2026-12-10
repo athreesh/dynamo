@@ -44,7 +44,7 @@ def fake_run(outputs, calls, stderr="boom"):
 
 def test_kube_always_passes_kubeconfig_and_namespace():
     calls = []
-    kube = Kube("/kc", "ns", run=fake_run([(0, "")], calls))
+    kube = Kube("/kc", "ns", run=fake_run([(0, "{}")], calls))
     kube.apply({"kind": "Pod"})
     assert calls[0][0][:5] == ["kubectl", "--kubeconfig", "/kc", "-n", "ns"] and json.loads(calls[0][1]) == {"kind": "Pod"}
 
@@ -65,6 +65,16 @@ def test_delete_propagates_a_refused_precondition_and_tolerates_absence():
         Kube("/kc", "ns", run=fake_run([(1, "")], [], stderr=conflict)).delete_pod("b0", uid="old")
     gone = 'Error from server (NotFound): pods "b0" not found'
     assert Kube("/kc", "ns", run=fake_run([(1, "")], [], stderr=gone)).delete_pod("b0", uid="x") is False
+
+
+def test_create_returns_the_uid_and_delete_refuses_a_missing_one():
+    calls = []
+    kube = Kube("/kc", "ns", run=fake_run([(0, '{"metadata": {"uid": "u9"}}')], calls))
+    assert kube.create({"kind": "Pod"}) == "u9" and calls[0][0][5:] == ["create", "-f", "-", "-o", "json"]
+    for missing in (None, "", 7):
+        with pytest.raises(ValueError, match="without its UID"):
+            kube.delete_pod("b0", uid=missing)
+    assert len(calls) == 1  # no delete request was sent
 
 
 def test_failed_kubectl_raises_and_failed_pod_is_not_ready():
