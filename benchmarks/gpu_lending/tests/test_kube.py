@@ -6,6 +6,7 @@ import types
 
 import pytest
 
+from benchmarks.gpu_lending.k8s.host import HostObserver
 from benchmarks.gpu_lending.k8s.kube import Kube, phase_events, pod_timeline, restore_summary
 
 
@@ -83,3 +84,15 @@ def test_failed_kubectl_raises_and_failed_pod_is_not_ready():
     failed = json.dumps({"metadata": {"uid": "u"}, "status": {"phase": "Failed"}})
     with pytest.raises(RuntimeError, match="failed"):
         Kube("/kc", "ns", run=fake_run([(0, failed)], [])).is_ready("s0")
+
+
+def test_host_observer_matches_the_virtual_uid_and_the_gpu():
+    host_pods = json.dumps({"items": [{"metadata": {"annotations": {"vcluster.loft.sh/uid": "u1"}}}, {"metadata": {}}]})
+    apps = "GPU-aaa, 100\nGPU-bbb, 200\n"
+    host = Kube("/host", "hns", run=fake_run([(0, host_pods), (0, host_pods)], []))
+    calls = []
+    nvml = Kube("/v", "snapshot", run=fake_run([(0, apps), (0, apps)], calls))
+    observer = HostObserver(host, nvml, "agent-x", "agent")
+    assert observer.host_pod_gone("u1") is False and observer.host_pod_gone("u2") is True
+    assert observer.gpu_idle("GPU-bbb") is False and observer.gpu_idle("GPU-ccc") is True
+    assert calls[0][0][5:9] == ["exec", "agent-x", "-c", "agent"]
