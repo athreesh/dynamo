@@ -10,11 +10,9 @@ back end adds and removes replicas from another thread.
 """
 
 import asyncio
-import json
 import random
 import threading
 import time
-import urllib.request
 
 from ..cycle.machine import StepTimeout
 from . import slo as slo_module
@@ -26,39 +24,12 @@ def prompt(rng, tokens):  # about one token per word; checked against the tokeni
     return " ".join(rng.choices(WORDS, k=max(1, tokens)))
 
 
-async def http_send(session, ip, request, text):
-    """Fill request from one streamed completion; any error leaves ok False."""
-    body = {"prompt": text, "max_tokens": request.tokens_wanted, "stream": True}
-    async with session.post(f"http://{ip}:8000/v1/completions", json=body) as response:
-        response.raise_for_status()
-        async for line in response.content:
-            if not line.startswith(b"data: {"):
-                continue
-            message = json.loads(line[6:])
-            if message.get("usage"):
-                request.tokens, request.ok = message["usage"]["completion_tokens"], True
-            else:
-                request.last_s = time.monotonic()
-                request.first_s = request.first_s or request.last_s
-
-
-def http_probe(ip, timeout_s):
-    """One short streamed completion, blocking; returns at its first chunk."""
-    body = json.dumps({"prompt": "ready?", "max_tokens": 4, "stream": True}).encode()
-    request = urllib.request.Request(
-        f"http://{ip}:8000/v1/completions", data=body, headers={"Content-Type": "application/json"}
-    )
-    with urllib.request.urlopen(request, timeout=timeout_s) as response:
-        for line in response:
-            if line.startswith(b"data: {"):
-                return
-    raise RuntimeError("stream ended without a token")
-
-
 class Gateway:
-    def __init__(self, slo, send, *, capacity_rps, probe=http_probe, seed=0, poll_s=0.25, sink=None):
-        """capacity_rps: calibrated requests per second one replica serves within the SLO."""
+    def __init__(self, slo, send, *, capacity_rps, probe, seed=0, poll_s=0.25, sink=None):
+        """capacity_rps: calibrated requests per second one replica serves within the SLO.
+        send(ip, request, text) streams one completion; probe(ip, timeout_s) blocks to a first token."""
         self.capacity_rps = capacity_rps
+        self.sizes = [(0.0, 0)]  # (monotonic s, routable replicas) at every change
         self.slo, self.send, self.probe, self.poll_s, self.sink = slo, send, probe, poll_s, sink
         self.rng = random.Random(seed)
         self.lock = threading.Lock()
@@ -71,10 +42,19 @@ class Gateway:
         with self.lock:
             self.replicas[name], self.added_s[name] = ip, time.monotonic()
             self.in_flight.setdefault(name, 0)
+            self.sizes.append((time.monotonic(), len(self.replicas)))
 
     def remove(self, name):
         with self.lock:
             self.replicas.pop(name, None)
+            self.sizes.append((time.monotonic(), len(self.replicas)))
+
+    def servable_without_one(self, start_s, end_s):
+        """Requests the pool could serve in [start_s, end_s) with one replica fewer,
+        using the largest pool routable at any moment of that interval."""
+        before = [n for t, n in self.sizes if t <= start_s][-1]
+        largest = max([before] + [n for t, n in self.sizes if start_s < t < end_s])
+        return (largest - 1) * self.capacity_rps * (end_s - start_s)
 
     def wait_drained(self, name, deadline):
         while self.in_flight.get(name, 0) > 0:
@@ -95,9 +75,8 @@ class Gateway:
             with self.lock:
                 snapshot = list(self.requests)
             covered_s = time.monotonic() if self.ended_s is None else self.ended_s
-            without = (len(self.replicas) - 1) * self.capacity_rps * interval_s  # servable without it
             start_s, _ = slo_module.recall_endpoint(
-                snapshot, self.slo, name, self.added_s[name], covered_s, without, interval_s
+                snapshot, self.slo, name, self.added_s[name], covered_s, self.servable_without_one, interval_s
             )
             if start_s is not None:
                 return int(start_s * 1e9)
