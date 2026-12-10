@@ -60,7 +60,8 @@ class LendingLoop:
                 slot.recall.set()  # demand needs it back
             idle = [s for s in serving if s.thread is None]
             for slot in idle[: max(0, len(serving) - hold)]:
-                self._lend(slot)
+                if self.failure is None:
+                    self._lend(slot)
         record = {"t_s": t_s, "demand_gpus": round(demand, 3), "hold": hold,
                   "serving": sum(s.state == SERVING for s in self.slots)}  # fmt: skip
         with open(f"{self.out_dir}/control.jsonl", "a") as stream:
@@ -77,10 +78,12 @@ class LendingLoop:
                 clock = self.cycle_clock or LeaseClock(slot.recall)
                 result = run_cycle(slot.backend, cycle_id, lease_s=self.max_lease_s,
                                    recall_timeout_s=self.recall_timeout_s, clock=clock)  # fmt: skip
-                recovered = recover(slot.backend, self.recover_timeout_s)
                 with self.lock, open(f"{self.out_dir}/cycles.jsonl", "a") as stream:
-                    record = {"cycle": asdict(result), "slot": slot.backend.slot, "recovered": recovered}
-                    stream.write(json.dumps(record, sort_keys=True) + "\n")
+                    record = {"cycle": asdict(result), "slot": slot.backend.slot}
+                    stream.write(json.dumps(record, sort_keys=True) + "\n")  # on disk before any recovery
+                acted = recover(slot.backend, self.recover_timeout_s)
+                with self.lock, open(f"{self.out_dir}/cycles.jsonl", "a") as stream:
+                    stream.write(json.dumps({"recovery": {"cycle_id": cycle_id, "acted": acted}}) + "\n")
             except Exception as error:  # noqa: BLE001 - stops further lending; the loop reports it
                 self.failure = error
             finally:
