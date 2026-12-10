@@ -165,6 +165,7 @@ def main(argv=None):
     """In-cluster entry point: adopt the running serving pods and run a cohort."""
     import argparse
     import asyncio
+    import fcntl
 
     import aiohttp
 
@@ -198,6 +199,7 @@ def main(argv=None):
     capacity = c["capacity_rps"]
     load = RateBlock(lengths, a.high * capacity, seed=a.seed)
     requests = open(f"{a.out}/requests.jsonl", "a")
+    fcntl.flock(requests, fcntl.LOCK_EX | fcntl.LOCK_NB)  # one runner per cohort directory, or it raises
 
     def sink(r):
         requests.write(json.dumps(asdict(r)) + "\n")
