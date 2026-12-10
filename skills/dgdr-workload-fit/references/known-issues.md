@@ -51,8 +51,8 @@ GPU check.
 | Pending replicas | counted as capacity while Pending | keep `max_gpu_budget` at or below schedulable GPUs |
 | Step load 1x to 3x, 900 s (unit 14 run) | Planner (4 to 16 GPUs): 16.8% of 3x requests in SLA; same spec without Planner (8 GPUs): 3.8% | one replica per ~5 min ("Scaling in progress, observing only"); the step outruns startup |
 | One ~115k-token prompt at idle | load Planner scaled 1 to 4 replicas and back to 1 within 20 s | expect it when smoke-testing long context; run that test before relying on replica counts |
-| Idle scale-down (Qwen3-30B-A3B, sparse trace M, 186 requests / 15 min, Dec 2026) | with no completed request in a tick the estimates read 0 ms; the Planner scaled 3 workers to 1 before traffic arrived, then flapped 1↔2: 67.7% in SLA vs 100% static | min_endpoint at the shape you need; compare against `STATIC=1` before relying on the Planner for sparse traffic |
-| Disagg flapping (Qwen3-32B, 1P1D TP4/TP8) | each prefill scale-up reverted in ~17 s, before Ready; est TTFT swings 54 ms to 3.3 s between ticks; no Ready capacity was added on S or D, 6–14% more GPU-h than static | treat a disagg Planner as a cost, not a benefit, until this is fixed |
+| Idle scale-down (Qwen3-30B-A3B, sparse trace M, 186 requests / ~10 min, Dec 2026) | with no completed request in a tick the estimates read 0 ms; the Planner scaled 3 workers to 1 before traffic arrived, then flapped 1↔2: 67.7% in SLA vs 100% static | min_endpoint at the shape you need; compare against `STATIC=1` before relying on the Planner for sparse traffic |
+| Disagg flapping (Qwen3-32B, 1P1D TP4/TP8) | each prefill scale-up reverted in ~17 s, before Ready; est TTFT swings 54 ms to 3.3 s between ticks; no Ready capacity was added on S or D; 6–12% more GPU-h than static on S (whole arms), 11.7% on D (matched replay windows) | treat a disagg Planner as a cost, not a benefit, until this is fixed |
 | ModelExpress P2P weights (`--load-format modelexpress`, k8s-service metadata, LIBFABRIC) | 2nd replica weight load 40 s to 6.4 s (16.4 GB/rank in 1.4 s); pod to Ready 4m41s to 4m11s | set `MX_INSTANT_TENSOR=0` or the first replica loads ~50 s slower; needs a per-DGD Service on ports 6555+rank |
 
 ## Re-fit
@@ -62,4 +62,4 @@ GPU check.
 | 15 min of live traffic (5,637 requests) | DGDR proposed disagg 1P TP4 + 1D TP8; simulated 5,637/5,637 in SLA vs 767 for the running agg TP4 |
 | After apply (300 replayed requests) | 100% in SLA vs 74.3% before; p90 ITL 13.2 ms measured vs 13.5 ms simulated |
 | Re-fit of a Planner-managed DGD (Dec 2026) | operator: `spec.components[i].replicas: Forbidden: cannot be modified directly when scaling adapter is enabled`; the diff carried the Planner's replica drift |
-| Re-fit on Qwen3-32B and Qwen3-30B-A3B, traces S, D, M (Dec 2026) | the live Candidate ranked first every time; diffs were empty or Planner-config only |
+| Re-fit on Qwen3-32B and Qwen3-30B-A3B, traces S, D, M (Dec 2026) | the live Candidate ranked first every time; diffs were empty, Planner-config only, or (M, Qwen3-30B-A3B) Planner replica drift plus config |

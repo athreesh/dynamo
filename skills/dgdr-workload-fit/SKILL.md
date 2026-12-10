@@ -211,8 +211,10 @@ Without `--recreate` apply refuses a topology change; with it, it deletes and re
 - An empty diff is a result: the live shape is already the best eligible point. `apply` then
   reports success with no change.
 - Under a scaling adapter (the Planner owns the workers), the operator rejects a diff that writes
-  worker `replicas` ("cannot be modified directly when scaling adapter is enabled"). Apply only the
-  non-replica changes, or recreate with the user's approval.
+  worker `replicas` ("cannot be modified directly when scaling adapter is enabled"). `refit.py apply`
+  replaces the whole spec and has no path around this yet (`--recreate` only handles "topology is
+  immutable"). Leave the deployment unchanged, tell the user, and treat any other rollout as a
+  separate change that needs its own approval.
 - After an apply, check readiness on the current `metadata.generation` and the Ready condition,
   with no terminating Pods. A state-only check can still see the previous generation.
 - `refit.py cut` names its helper Pods itself; rename them if the user gave you a name prefix.
@@ -221,7 +223,8 @@ Without `--recreate` apply refuses a topology change; with it, it deletes and re
 
 When the measurements are done: delete the DGD, the Requests and the client Pod, wait until no
 Pod of the DGD remains, and record the GPU-hours from `monitor.tsv` (`evalkit/model_check.sh down`
-does all of this for the DGD). List what is left in the namespace and say it.
+does this for the DGD, but it can print "no pods" after a failed read, so check again yourself).
+Then list what is left in the namespace with a read that succeeds, and say it.
 
 ## Evidence
 
