@@ -3,8 +3,10 @@
 """Streaming vLLM server for the lending benchmark.
 
 Follows the Snapshot vLLM guide app's pod contract (ready-for-snapshot,
-restore-complete, vllm-restore-ready) but serves a streaming endpoint with a
-caller-chosen output length, so a client can measure TTFT and TPOT.
+restore-complete, vllm-restore-ready) but serves POST /v1/completions as an
+OpenAI-style server-sent event stream, so a client can measure TTFT and TPOT.
+One deliberate difference from a production server: every completion runs to
+exactly max_tokens (EOS is ignored), so the load generator controls length.
 
 argv[1]: JSON AsyncEngineArgs. LENDING_CHECKPOINT=1 parks the engine for a
 checkpoint after start-up; otherwise it serves immediately (cold start).
@@ -23,7 +25,7 @@ from uuid import uuid4
 os.environ.setdefault("VLLM_WORKER_MULTIPROC_METHOD", "spawn")
 
 import uvicorn
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 from vllm import SamplingParams
@@ -56,19 +58,34 @@ def phase(name):
     emit("end", success=True, elapsed_ns=time.monotonic_ns() - start)
 
 
-class GenerateRequest(BaseModel):
+class CompletionRequest(BaseModel):
     prompt: str = Field(min_length=1)
     max_tokens: int = Field(default=64, ge=1, le=8192)
+    model: str = "default"
+    stream: bool = True
 
 
-async def stream_tokens(engine, request):
+def sse(payload):
+    return f"data: {json.dumps(payload)}\n\n"
+
+
+async def stream_completion(engine, request):
     params = SamplingParams(temperature=0.0, max_tokens=request.max_tokens, min_tokens=request.max_tokens,
                             ignore_eos=True, output_kind=RequestOutputKind.DELTA)
-    async for output in engine.generate(request.prompt, params, f"req-{uuid4().hex}"):
-        count = sum(len(o.token_ids) for o in output.outputs)
-        if count:
-            yield json.dumps({"n": count, "t_ns": time.time_ns()}) + "\n"
-    yield json.dumps({"done": True, "boot_id": BOOT_ID}) + "\n"
+    base = {"id": f"cmpl-{uuid4().hex}", "object": "text_completion", "created": int(time.time()),
+            "model": request.model}
+    prompt_tokens = completion_tokens = 0
+    async for output in engine.generate(request.prompt, params, base["id"]):
+        prompt_tokens = len(output.prompt_token_ids or []) or prompt_tokens
+        for choice in output.outputs:
+            if choice.token_ids:
+                completion_tokens += len(choice.token_ids)
+                yield sse({**base, "choices": [{"index": 0, "text": choice.text, "finish_reason": None}]})
+    usage = {"prompt_tokens": prompt_tokens, "completion_tokens": completion_tokens,
+             "total_tokens": prompt_tokens + completion_tokens}
+    yield sse({**base, "choices": [{"index": 0, "text": "", "finish_reason": "length"}], "usage": usage,
+               "boot_id": BOOT_ID})
+    yield "data: [DONE]\n\n"
 
 
 async def serve(engine):
@@ -79,9 +96,11 @@ async def serve(engine):
         await engine.check_health()
         return {"ok": True, "boot_id": BOOT_ID}
 
-    @app.post("/generate")
-    async def generate(request: GenerateRequest):
-        return StreamingResponse(stream_tokens(engine, request), media_type="application/x-ndjson")
+    @app.post("/v1/completions")
+    async def completions(request: CompletionRequest):
+        if not request.stream:
+            raise HTTPException(status_code=400, detail="only stream=true is supported")
+        return StreamingResponse(stream_completion(engine, request), media_type="text/event-stream")
 
     server = uvicorn.Server(uvicorn.Config(app, host="0.0.0.0", port=8000, log_level="warning"))
     task = asyncio.create_task(server.serve())
