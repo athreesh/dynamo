@@ -4,8 +4,9 @@
 """Reads a rollout borrower's ledger into the work one lease produced.
 
 Useful work is finished trajectories only. Tokens in trajectories still
-running when the pod was stopped are lost; the last heartbeat (at most one
-second old) gives their count, so tokens_lost is a lower bound.
+running when the pod was stopped are lost. Every heartbeat and every
+trajectory completion records the in-flight count, and the latest one (at
+most one second old) is used, so tokens_lost is a lower bound.
 """
 
 import json
@@ -53,7 +54,7 @@ def parse(lines):
             lease.work.trajectories_completed += 1
             lease.work.tokens_completed += record["tokens"]
             lease.last_trajectory_ns = at
-        elif event == "progress":
+        if "in_flight_tokens" in record:
             in_flight = record["in_flight_tokens"]
     lease.work.tokens_lost = in_flight
     return lease
