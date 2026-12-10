@@ -9,15 +9,28 @@ from benchmarks.gpu_lending.harvest.demand import concurrency
 from benchmarks.gpu_lending.load.schedule import RateBlock, fit, read_lengths, thin_to_pool
 
 
-def test_fit_keeps_requests_inside_the_context_window():
+def test_fit_shortens_only_the_context_and_rejects_an_impossible_output():
     assert fit(1000, 100) == (1000, 100)
     assert fit(7999, 1500) == (8192 - 1500 - 64, 1500)
+    assert fit(100, 8127) == (1, 8127)  # the longest output that still leaves one prompt token
+    with pytest.raises(ValueError, match="cannot fit"):
+        fit(100, 8128)
+    with pytest.raises(ValueError):
+        fit(100, 8192)
 
 
-def test_read_lengths(tmp_path):
+def test_read_lengths_excludes_rows_that_cannot_fit(tmp_path):
     path = tmp_path / "lengths.csv"
-    path.write_text("928,41\n3830,342\n")
-    assert read_lengths(path) == [(928, 41), (3830, 342)]
+    path.write_text("928,41\n3830,342\n100,8192\n50,8128\n")
+    assert read_lengths(path) == ([(928, 41), (3830, 342)], 2)
+
+
+def test_client_prompt_has_the_requested_word_count():
+    import random
+
+    from benchmarks.gpu_lending.load.client import prompt
+
+    assert len(prompt(random.Random(0), 500).split()) == 500 and len(prompt(random.Random(0), 0).split()) == 1
 
 
 def test_thinning_scales_the_peak_to_the_pool_and_keeps_the_shape():

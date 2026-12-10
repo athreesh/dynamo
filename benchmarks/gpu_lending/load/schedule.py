@@ -13,14 +13,28 @@ import random
 from ..harvest.demand import concurrency
 
 
-def read_lengths(path):
-    """(context_tokens, output_tokens) pairs from a headerless two-column CSV."""
+def fits(output_tokens, max_model_len=8192, reserve=64):
+    """Whether a request of this output length leaves room for any prompt."""
+    return output_tokens <= max_model_len - reserve - 1
+
+
+def read_lengths(path, max_model_len=8192, reserve=64):
+    """(context_tokens, output_tokens) pairs from a headerless two-column CSV.
+
+    Rows whose output alone cannot fit the served context window are left
+    out, and counted, before any schedule is built: the output length is
+    never shortened. Returns (pairs, excluded).
+    """
     with open(path, newline="") as stream:
-        return [(int(c), int(g)) for c, g in csv.reader(stream)]
+        rows = [(int(c), int(g)) for c, g in csv.reader(stream)]
+    kept = [row for row in rows if fits(row[1], max_model_len, reserve)]
+    return kept, len(rows) - len(kept)
 
 
 def fit(context_tokens, output_tokens, max_model_len=8192, reserve=64):
-    """Shorten the context so the request fits the served context window."""
+    """Shorten the context, never the output, so the request fits the window."""
+    if not fits(output_tokens, max_model_len, reserve):
+        raise ValueError(f"an output of {output_tokens} tokens cannot fit a {max_model_len}-token window")
     return min(context_tokens, max_model_len - output_tokens - reserve), output_tokens
 
 
