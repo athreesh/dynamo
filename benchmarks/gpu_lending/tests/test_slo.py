@@ -38,7 +38,7 @@ def test_endpoint_is_the_start_of_the_first_clean_interval():
     start, _ = endpoint(pool + back, 30.0, 200.0)
     assert start == 41.5
     dense = busy(40.0, 100.0) + [req(40.1, "b", ttft=5.0)]
-    assert endpoint(dense, 30.0, 200.0)[0] == 40.0  # one slow reply in 121 keeps the replica above target
+    assert endpoint(dense, 30.0, 200.0)[0] == 40.0  # one slow reply in 121 leaves the pool above target
 
 
 def test_endpoint_waits_for_unfinished_requests_and_for_pool_attainment():
