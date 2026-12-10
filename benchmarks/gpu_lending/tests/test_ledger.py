@@ -19,8 +19,8 @@ LEDGER = [
     line("engine_ready", 60),
     line("first_token", 61),
     line("progress", 62, completed_tokens=0, in_flight_tokens=900),
-    line("trajectory", 100, number=1, turns=4, tokens=2000),
-    line("trajectory", 140, number=2, turns=6, tokens=3000),
+    line("trajectory", 100, number=1, turns=4, tokens=2000, in_flight_tokens=700),
+    line("trajectory", 140, number=2, turns=6, tokens=3000, in_flight_tokens=400),
     line("progress", 150, completed_tokens=5000, in_flight_tokens=1234),
     '{"event": "trajectory", "wall_ns": 151',
 ]
@@ -37,6 +37,16 @@ def test_lease_with_no_finished_trajectory_is_unproductive():
     lease = parse(LEDGER[:4])
     assert lease.work.tokens_completed == 0 and lease.work.tokens_lost == 900 and lease.productive_seconds == 0.0
     assert parse([]).productive_seconds == 0.0
+
+
+def test_completion_after_a_heartbeat_is_not_also_counted_as_lost():
+    ledger = [
+        line("first_token", 1),
+        line("progress", 2, completed_tokens=0, in_flight_tokens=900),
+        line("trajectory", 2.5, number=1, turns=4, tokens=1000, in_flight_tokens=0),
+    ]
+    work = parse(ledger).work
+    assert (work.tokens_completed, work.tokens_lost) == (1000, 0)
 
 
 class Clock:
