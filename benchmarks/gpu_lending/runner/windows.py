@@ -11,6 +11,7 @@ a released GPU stays idle, so the pair differs only in the borrower.
 """
 
 import json
+import os
 import threading
 import time
 from dataclasses import asdict
@@ -168,6 +169,7 @@ def main(argv=None):
     p.add_argument("--out", required=True)
     p.add_argument("--seed", type=int, default=0)
     a = p.parse_args(argv)
+    os.makedirs(a.out)  # a retry must not append to an earlier attempt's evidence
     with open(a.config) as stream:
         c = json.load(stream)
     schedule = read_schedule(a.schedule)
@@ -175,7 +177,7 @@ def main(argv=None):
     nvml = Kube(c["virtual_kubeconfig"], c["nvml_namespace"])
     agent = [n.split("/")[1] for n in nvml.kubectl("get", "pods", "-o", "name").split() if c["nvml_pod_prefix"] in n][0]
     host = HostObserver(Kube(c["host_kubeconfig"], c["host_namespace"]), nvml, agent, c["nvml_container"])
-    requests = open(f"{a.out}/requests.jsonl", "a")
+    requests = open(f"{a.out}/requests.jsonl", "x")
 
     async def serve():
         timeout = aiohttp.ClientTimeout(total=900)

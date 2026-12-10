@@ -171,3 +171,8 @@ def test_read_schedule(tmp_path):
     path = tmp_path / "window.csv"
     path.write_text("0.25,928,41\n1.5,3830,342\n")
     assert windows.read_schedule(path) == [(0.25, 928, 41), (1.5, 3830, 342)]
+
+
+def test_a_repeated_launch_cannot_reuse_an_output_directory(tmp_path):
+    with pytest.raises(FileExistsError):
+        windows.main(["--config", "c", "--schedule", "s", "--arm", "control", "--out", str(tmp_path)])
