@@ -50,13 +50,18 @@ def run(tmp_path, cycles, **kwargs):
     backends = [slot(clock, load, 0)]
     out = tmp_path / "cycles.jsonl"
     cohort.run_cohort(backends, backends[0].kube, out, cycles=cycles, lease_s=60, clock=clock, cycle_clock=clock, **kwargs)
-    return backends[0], load, [json.loads(line) for line in out.read_text().splitlines()]
+    return backends[0], load, read(out)
+
+
+def read(path, kind="cycle"):
+    return [r for r in map(json.loads, path.read_text().splitlines()) if kind in r]
 
 
 def test_cohort_steps_the_load_and_writes_one_record_per_cycle(tmp_path):
     backend, load, records = run(tmp_path, 3)
     assert [r["cycle"]["cycle_id"] for r in records] == ["c0000", "c0001", "c0002"]
-    assert all(r["cycle"]["outcome"] == s.OK and not r["recovered"] and r["injected"] is None for r in records)
+    assert all(r["cycle"]["outcome"] == s.OK and r["injected"] is None for r in records)
+    assert [r["recovery"]["acted"] for r in read(tmp_path / "cycles.jsonl", "recovery")] == [False] * 3
     assert load.rate_rps == 20.0  # left at the full-pool rate between cycles
     rates = []
     backend.gateway.remove = lambda name: rates.append(load.rate_rps)
@@ -67,7 +72,7 @@ def test_cohort_steps_the_load_and_writes_one_record_per_cycle(tmp_path):
 def test_cohort_resumes_without_repeating_finished_cycles(tmp_path):
     backend, load, records = run(tmp_path, 2)
     cohort.run_cohort([backend], backend.kube, tmp_path / "cycles.jsonl", cycles=3, lease_s=60, clock=backend.clock, cycle_clock=backend.clock)
-    ids = [json.loads(line)["cycle"]["cycle_id"] for line in (tmp_path / "cycles.jsonl").read_text().splitlines()]
+    ids = [r["cycle"]["cycle_id"] for r in read(tmp_path / "cycles.jsonl")]
     assert ids == ["c0000", "c0001", "c0002"]
 
 
@@ -76,9 +81,25 @@ def test_injected_restore_failure_is_recorded_and_the_slot_recovers(tmp_path):
     first, second = records
     assert first["injected"] == cohort.KILL_RESTORE and first["cycle"]["outcome"] != s.OK
     assert first["cycle"]["outcome"] == s.TIMEOUT and first["cycle"]["failed_phase"] == s.ENGINE_READY
-    assert first["recovered"] is True
+    assert [r["recovery"]["acted"] for r in read(tmp_path / "cycles.jsonl", "recovery")] == [True, False]
     assert second["cycle"]["outcome"] == s.OK and second["injected"] is None
     assert backend.serving_name in backend.gateway.replicas
+
+
+def test_a_failed_recovery_keeps_the_attempt_on_record_and_resume_does_not_repeat_it(tmp_path, monkeypatch):
+    clock, load = Clock(), types.SimpleNamespace(rate_rps=0.0)
+    backend, out = slot(clock, load, 0), tmp_path / "cycles.jsonl"
+
+    def broken(*args):
+        raise OSError("node gone")
+
+    monkeypatch.setattr(cohort, "recover", broken)
+    args = dict(cycles=3, lease_s=60, clock=clock, cycle_clock=clock, recall_timeout_s=60)
+    with pytest.raises(RuntimeError, match="could not be recovered: OSError: node gone"):
+        cohort.run_cohort([backend], backend.kube, out, inject={0: cohort.KILL_RESTORE}, **args)
+    assert [r["cycle"]["outcome"] for r in read(out)] == [s.TIMEOUT]  # the failed recall is on disk
+    assert read(out, "recovery")[0]["recovery"]["error"] == "OSError: node gone"
+    assert cohort.completed(out) == {"c0000"}  # a resume starts at c0001 and cannot replace it
 
 
 def test_audit_stops_on_an_untracked_pod(tmp_path):
