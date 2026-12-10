@@ -149,3 +149,9 @@ def test_a_failed_cycle_stops_further_lending_and_is_raised(loop, monkeypatch):
     assert lending.count == before  # no new lease after a failure
     with pytest.raises(RuntimeError, match="recovery failed"):
         lending.finish()
+
+
+def test_read_schedule(tmp_path):
+    path = tmp_path / "window.csv"
+    path.write_text("0.25,928,41\n1.5,3830,342\n")
+    assert windows.read_schedule(path) == [(0.25, 928, 41), (1.5, 3830, 342)]
