@@ -50,6 +50,9 @@ type ReconcileResult struct {
 	// RetuneTargetsAcknowledged observes the frontend/Planner target-lowering
 	// boundary, independently of optional role projection and Pod readiness.
 	RetuneTargetsAcknowledged bool
+	// RolloutPacing is the floor each rolling worker component stepped under
+	// when the DGD opted into Planner pacing.
+	RolloutPacing map[string]dynamo.RolloutPacing
 }
 
 // clearComponentGPUShapes removes previously projected GPU shapes before a
