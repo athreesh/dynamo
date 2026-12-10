@@ -126,3 +126,84 @@ class LendingLoop:
             thread.join()
         if self.failure is not None:
             raise self.failure
+
+
+def read_schedule(path):
+    """(offset_s, context_tokens, output_tokens) rows from a headerless CSV, in time order."""
+    import csv
+
+    with open(path, newline="") as stream:
+        return [(float(t), int(c), int(g)) for t, c, g in csv.reader(stream)]
+
+
+def main(argv=None):
+    """In-cluster entry point: replay one window against the running pool, as either arm."""
+    import argparse
+    import asyncio
+
+    import aiohttp
+
+    from ..harvest.controller import HoldController
+    from ..k8s.host import HostObserver
+    from ..k8s.kube import Kube
+    from ..k8s.ledger import LedgerDir
+    from ..load import client
+    from ..load.gateway import Gateway
+    from ..load.slo import Slo
+    from .cohort import check_start
+
+    p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument("--config", required=True, help="the cohort's JSON config, plus slots_per_replica, margin, window_s")
+    p.add_argument("--schedule", required=True, help="CSV of offset_s,context_tokens,output_tokens")
+    p.add_argument("--arm", choices=["lending", "control"], required=True)
+    p.add_argument("--out", required=True)
+    p.add_argument("--seed", type=int, default=0)
+    a = p.parse_args(argv)
+    with open(a.config) as stream:
+        c = json.load(stream)
+    schedule = read_schedule(a.schedule)
+    kube = Kube(c["virtual_kubeconfig"], c["namespace"])
+    nvml = Kube(c["virtual_kubeconfig"], c["nvml_namespace"])
+    agent = [n.split("/")[1] for n in nvml.kubectl("get", "pods", "-o", "name").split() if c["nvml_pod_prefix"] in n][0]
+    host = HostObserver(Kube(c["host_kubeconfig"], c["host_namespace"]), nvml, agent, c["nvml_container"])
+    requests = open(f"{a.out}/requests.jsonl", "a")
+
+    async def serve():
+        timeout = aiohttp.ClientTimeout(total=900)
+        async with aiohttp.ClientSession(timeout=timeout, connector=aiohttp.TCPConnector(limit=0)) as session:
+            gateway = Gateway(Slo(**c["slo"]), client.sender(session, a.seed), capacity_rps=c["capacity_rps"],
+                              probe=client.http_probe, seed=a.seed,
+                              sink=lambda r: requests.write(json.dumps(asdict(r)) + "\n"))  # fmt: skip
+            pods = json.loads(kube.kubectl("get", "pods", "-l", "role=serving", "-o", "json"))["items"]
+            ready = sum(kube.is_ready(pod["metadata"]["name"]) for pod in pods)
+            check_start(a.out, {**c, "arm": a.arm, "schedule": a.schedule, "seed": a.seed}, ready)
+            slots = []
+            for number, pod in enumerate(sorted(pods, key=lambda x: x["metadata"]["name"])):
+                kind, borrower = (KubeBackend, c["borrower"]) if a.arm == "lending" else (ScaleOnlyBackend, None)
+                backend = kind(kube, gateway, LedgerDir(c["ledger_dir"]), host, slot=f"slot{number}",
+                               mechanism=c["mechanism"], serving=c["serving"], borrower=borrower)  # fmt: skip
+                backend.adopt(pod["metadata"]["name"])
+                gateway.add(pod["metadata"]["name"], pod["status"]["podIP"])
+                slots.append(Slot(backend))
+            controller = HoldController(len(slots), c["margin"], c["window_s"])
+            loop = LendingLoop(slots, gateway, controller, slots_per_replica=c["slots_per_replica"], out_dir=a.out)
+            failure = []
+
+            def control():
+                try:
+                    loop.run(schedule[-1][0])
+                except Exception as error:  # noqa: BLE001 - reported after the replay ends
+                    failure.append(error)
+
+            thread = threading.Thread(target=control)
+            thread.start()
+            await gateway.run(schedule)
+            thread.join()
+            if failure:
+                raise failure[0]
+
+    asyncio.run(serve())
+
+
+if __name__ == "__main__":
+    main()
