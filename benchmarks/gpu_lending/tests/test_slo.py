@@ -37,6 +37,8 @@ def test_endpoint_is_the_start_of_the_first_clean_interval():
     back[0] = req(40.5, "b", ttft=5.0)  # first request to the returned replica is slow
     start, _ = endpoint(pool + back, 30.0, 200.0)
     assert start == 41.5
+    dense = busy(40.0, 100.0) + [req(40.1, "b", ttft=5.0)]
+    assert endpoint(dense, 30.0, 200.0)[0] == 40.0  # one slow reply in 121 keeps the replica above target
 
 
 def test_endpoint_waits_for_unfinished_requests_and_for_pool_attainment():
@@ -60,7 +62,7 @@ def test_interval_is_not_certified_before_it_has_elapsed_under_load():
     assert endpoint(load, 0.0, 6.0) == (None, 5.0)
     assert endpoint(load, 0.0, 34.9) == (None, 5.0)
     assert endpoint(load, 0.0, 35.0) == (5.0, 5.0)
-    load[20] = req(10.0, "b", ttft=9.0)  # a miss sent later inside [5, 35)
+    load[20] = req(10.0, "b", ok=False)  # a failure sent later inside [5, 35)
     assert endpoint(load, 0.0, 100.0)[0] == 10.25
 
 
