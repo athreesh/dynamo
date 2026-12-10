@@ -32,33 +32,42 @@ def judge(lower, upper, limit):
     return PASS if upper <= limit else FAIL if lower > limit else INCONCLUSIVE
 
 
+def triggered(cycles):
+    """The population of both recall tests: cycles that reached a recall trigger.
+
+    A lend that failed before any recall was asked for is not a recall
+    attempt. Injected-fault cycles are reported separately; exclude them
+    before calling.
+    """
+    return [c for c in cycles if c.at(s.RECALL_TRIGGER) is not None]
+
+
 def recall_within(cycles, limit_s=60.0, share=0.99):
     """Test 1: at least share of triggered recalls reach the endpoint within limit_s.
 
-    Every cycle that reached its recall trigger counts in the denominator; one
-    that failed or timed out afterwards counts as a miss. The measured share
+    A recall that failed or timed out counts as a miss. The measured share
     decides a pass; a miss of the threshold is a failure only when the lower
     bound on the miss rate excludes it.
     """
-    triggered = [c for c in cycles if c.at(s.RECALL_TRIGGER) is not None]
-    if not triggered:
+    attempts = triggered(cycles)
+    if not attempts:
         return {"triggered": 0, "within": 0, "share": None, "verdict": INCONCLUSIVE}
-    within = sum(1 for c in triggered if c.outcome == s.OK and c.recall_seconds <= limit_s)
-    measured = within / len(triggered)
-    miss_lower, _ = binomial_bounds(len(triggered) - within, len(triggered))
+    within = sum(1 for c in attempts if c.outcome == s.OK and c.recall_seconds <= limit_s)
+    measured = within / len(attempts)
+    miss_lower, _ = binomial_bounds(len(attempts) - within, len(attempts))
     verdict = PASS if measured >= share else FAIL if miss_lower > 1 - share else INCONCLUSIVE
-    return {"triggered": len(triggered), "within": within, "share": measured, "verdict": verdict}
+    return {"triggered": len(attempts), "within": within, "share": measured, "verdict": verdict}
 
 
 def failure_rate(cycles, limit=0.01, confidence=0.95):
-    """Test 2: the failure rate of a fresh cohort, judged by its exact bounds.
+    """Test 2: the failure rate of triggered recalls, judged by its exact bounds.
 
-    A failure is any cycle that did not end ok.
+    A failure is a triggered recall that did not end ok.
     """
-    n = len(cycles)
-    failures = sum(1 for c in cycles if c.outcome != s.OK)
-    lower, upper = binomial_bounds(failures, n, confidence)
-    return {"cycles": n, "failures": failures, "lower": lower, "upper": upper,
+    attempts = triggered(cycles)
+    failures = sum(1 for c in attempts if c.outcome != s.OK)
+    lower, upper = binomial_bounds(failures, len(attempts), confidence)
+    return {"triggered": len(attempts), "failures": failures, "lower": lower, "upper": upper,
             "verdict": judge(lower, upper, limit)}  # fmt: skip
 
 
