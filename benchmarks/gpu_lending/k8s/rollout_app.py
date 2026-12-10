@@ -67,7 +67,7 @@ async def trajectory(engine, ledger, rng, number):
         history = prompt + reply
     ledger.in_flight -= tokens
     ledger.completed += tokens
-    ledger.write("trajectory", number=number, turns=turns, tokens=tokens)
+    ledger.write("trajectory", number=number, turns=turns, tokens=tokens, in_flight_tokens=ledger.in_flight)
 
 
 async def worker(engine, ledger, rng, counter):
