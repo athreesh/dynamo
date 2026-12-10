@@ -166,8 +166,11 @@ Commands for that: `examples/dgdr-planner/evalkit/` (`README.md`; `smoke.py`, `r
 user gave you a name prefix. Its synthetic prompt text can retokenize up to ~2% longer than the
 trace, so clip the trace below the context limit with that margin.
 
-**GPU-hour guard.** Start `monitor.sh` when you create the DGD and stop at the user's GPU-hour
-budget, whatever the state. A 15-minute replay on 8 GPUs is 2 GPU-h before startup time.
+**GPU-hour guard.** `monitor.sh` only samples (every 15 s); it does not stop anything. Integrate its
+samples during the run (`gpuhours.py`) and start teardown *below* the user's GPU-hour budget, with
+headroom for one polling interval and for Pod deletion (Pods can hold GPUs for 20 s or more after
+the delete): at the GPUs in use, budget − GPUs × (poll + ~60 s). A 15-minute replay on 8 GPUs is
+2 GPU-h before startup time.
 Select this DGD's Pods with `nvidia.com/dynamo-graph-deployment-name=<dgd>`; component names
 change across a re-fit (`worker` becomes `prefill`/`decode`), and an agg worker is labelled
 `dynamo-component-type=decode`. Stop background helpers by saved PID: `pkill -f <pattern>`
