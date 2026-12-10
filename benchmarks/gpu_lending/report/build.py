@@ -63,6 +63,9 @@ def phase_table(cycles):
 def summarize(cohort_dir, pairs, ledger_dir, slo, reserved_gpus, window_s):
     """pairs: (lending_dir, control_dir) per window pair. Returns the readout as a dict."""
     ledgers = LedgerDir(ledger_dir)
+    used = [str(Path(directory).resolve()) for pair in pairs for directory in pair]
+    if len(set(used)) != len(used):
+        raise ValueError("a window directory is listed more than once")
     natural, injected = load_cycles(cohort_dir)
     cohort = [c for c, _ in natural]
     control, treatment, productive, windows = [], [], 0.0, []
@@ -79,7 +82,8 @@ def summarize(cohort_dir, pairs, ledger_dir, slo, reserved_gpus, window_s):
         "recall_within_60s": t.recall_within(cohort),
         "failure_rate": t.failure_rate(cohort),
         "attainment_loss": t.attainment_loss(control, treatment) if pairs else {"verdict": t.INCONCLUSIVE, "pairs": 0},
-        "harvest": t.harvest(productive, reserved_gpus * window_s * len(pairs)),
+        "harvest": t.harvest(productive, reserved_gpus * window_s * len(pairs)) if len(pairs) >= 5
+        else {"verdict": t.INCONCLUSIVE, "pairs": len(pairs)},  # no window verdict before all five pairs
     }
     return {
         "verdict": t.overall([test["verdict"] for test in tests.values()]),

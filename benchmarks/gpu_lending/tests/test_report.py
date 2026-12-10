@@ -66,6 +66,10 @@ def test_readout_is_recomputed_from_raw_files(tmp_path):
     assert readout["cohort_work"] == {"leases": 299, "trajectories": 1, "tokens_completed": 2000, "tokens_lost": 40}
     text = build.render(readout)
     assert text.startswith("# GPU lending POC readout: go") and "| failure_rate | pass |" in text
+    with pytest.raises(ValueError, match="more than once"):  # a repeated pair is not five observations
+        build.summarize(tmp_path / "cohort", pairs[:1] * 5, tmp_path / "ledgers", SLO, reserved_gpus=8, window_s=40.0)
+    one = build.summarize(tmp_path / "cohort", pairs[:1], tmp_path / "ledgers", SLO, reserved_gpus=8, window_s=400.0)
+    assert one["tests"]["harvest"] == {"verdict": "inconclusive", "pairs": 1} and one["verdict"] == "inconclusive"
 
 
 def test_missing_windows_leave_the_readout_inconclusive(tmp_path):

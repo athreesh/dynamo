@@ -5,8 +5,8 @@ SPDX-License-Identifier: Apache-2.0
 
 # GPU lending proof of concept
 
-Measures whether a serving pool can lend idle GPUs to a preemptible rollout
-borrower and take them back in time. One GPU per pod, one node, one namespace.
+Measures whether a serving pool can lend idle GPUs to a preemptible rollout borrower and take
+them back in time. One GPU per pod, one node, one namespace.
 
 ## What is judged
 
@@ -17,19 +17,17 @@ borrower and take them back in time. One GPU per pod, one node, one namespace.
 | Serving impact | over five paired 4-hour windows, the upper 95% bound on lost SLO attainment is at most 0.5 points |
 | Harvest | productive borrower GPU-seconds are at least 30% of reserved GPU-seconds |
 
-A test is a no-go only when its bound excludes the limit, and inconclusive when
-the bound spans it. The recall endpoint is the start of the first 30 s interval
-that opens with a request to the returned replica, carries more requests than
-the pool could serve without it, has no failed request on that replica, and in
-which both that replica and the pool reach the SLO target.
+A test is a no-go only when its bound excludes the limit, and inconclusive when the bound spans
+it. The recall endpoint is the start of the first 30 s interval that opens with a request to the
+returned replica, carries more requests than the pool could serve without it, has no failed or
+short reply on that replica, and in which the pool reaches the SLO target.
 
 ## Before you start
 
 - A namespace with a GPU quota equal to the pool size, and a volume holding the two models.
 - Dynamo Snapshot installed, with its agent running `nvidia-smi` on the node.
 - ConfigMap `serving-app` with `app.py` (`k8s/serving_app.py`) and `rollout_app.py`.
-- A runner pod in the namespace with this package, `kubectl`, and `aiohttp`. Run everything
-  below inside it: a recall must not depend on a laptop's connection.
+- A runner pod in the namespace with this package, `kubectl` and `aiohttp`. Run every step in it.
 - A PodSnapshot of a parked serving pod (`k8s/pods.py`, `checkpoint=True`), and a pool of
   replicas restored from it, labelled `role=serving`.
 
@@ -62,5 +60,4 @@ virtual cluster), `lengths`, `capacity_rps`, `pool_size`, `slo`, `ledger_dir`, `
 - A pod is deleted only by UID, and the next pod is created only after the old one is gone
   in the namespace, gone on the node, and NVML shows its GPU idle.
 - One runner per pool at a time, and a window never appends to an earlier attempt.
-- A cohort stops if a slot cannot be recovered or if it finds a pod it does not track.
-  Find out why before restarting: an untracked pod is holding a GPU.
+- A cohort stops if a slot cannot be recovered or it finds a pod it does not track, which holds a GPU.

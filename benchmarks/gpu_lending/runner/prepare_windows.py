@@ -27,7 +27,6 @@ def main(argv=None):
     p.add_argument("--headroom", type=float, default=0.2)
     p.add_argument("--seed", type=int, default=7)
     p.add_argument("--starts-h", type=float, nargs="+", default=[24, 53, 82, 111, 140], help="hours after day 0, 00:00 UTC")
-    p.add_argument("--window-h", type=float, default=4.0)
     a = p.parse_args(argv)
     frame = pd.read_csv(a.trace)
     stamps = pd.to_datetime(frame["TIMESTAMP"], format="ISO8601", utc=True)
@@ -46,7 +45,7 @@ def main(argv=None):
     kept, windows = (draws < low) & fits(out), []
     for number, start_h in enumerate(a.starts_h, 1):
         start = day0_s + start_h * 3600
-        rows = kept & (t >= start) & (t < start + a.window_h * 3600)
+        rows = kept & (t >= start) & (t < start + 4 * 3600)
         lines = [(round(float(x - start), 4), *fit(int(c), int(g))) for x, c, g in zip(t[rows], context[rows], out[rows])]
         pd.DataFrame(lines).to_csv(f"{a.out}/window{number}.csv", header=False, index=False)
         windows.append({"window": number, "start_h": start_h, "requests": len(lines)})
