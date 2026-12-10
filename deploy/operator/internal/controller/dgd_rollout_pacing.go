@@ -22,6 +22,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/apimachinery/pkg/util/intstr"
 	"sigs.k8s.io/controller-runtime/pkg/event"
 )
 
@@ -35,6 +36,10 @@ const (
 	// KubeAnnotationRolloutPacingDecision on a component's DGDSA carries
 	// Planner's floor for that component as JSON (rolloutPacingDecision).
 	KubeAnnotationRolloutPacingDecision = "nvidia.com/rollout-pacing-decision"
+	// KubeAnnotationRolloutPacingFallbackMaxUnavailable on a DGD is the
+	// maxUnavailable (count or percent) its paced rollouts use once the
+	// deadline has passed. Default 25%.
+	KubeAnnotationRolloutPacingFallbackMaxUnavailable = "nvidia.com/rollout-pacing-fallback-max-unavailable"
 
 	rolloutPacingPlanner         = "planner"
 	defaultRolloutPacingDeadline = time.Hour
@@ -78,12 +83,34 @@ func rolloutPacingDeadline(dgd *nvidiacomv1beta1.DynamoGraphDeployment) (time.Ti
 	return rollingUpdate.StartTime.Add(limit), true
 }
 
+// rolloutPacingFallbackMaxUnavailable resolves the DGD's post-deadline
+// maxUnavailable against desired, rounding down like the static setting. An
+// invalid value uses the 25% default. With no surge the result is at least 1,
+// so the rollout can still finish.
+func rolloutPacingFallbackMaxUnavailable(annotations map[string]string, desired, maxSurge int32) int32 {
+	value := intstr.FromString("25%")
+	if v := annotations[KubeAnnotationRolloutPacingFallbackMaxUnavailable]; v != "" {
+		value = intstr.Parse(v)
+	}
+	unavailable, err := intstr.GetScaledValueFromIntOrPercent(&value, int(desired), false)
+	if err != nil || unavailable < 0 {
+		unavailable = int(desired) / 4
+	}
+	if maxSurge == 0 {
+		unavailable = max(unavailable, 1)
+	}
+	return int32(unavailable)
+}
+
 // resolveRolloutPacingFloor applies §6.2: a valid decision raises the static
-// floor desired-maxUnavailable to min(minServing, desired); anything else
-// keeps the static floor and says why (R3, R7). The ceiling is desired rather
-// than the spec's desired+maxSurge: completion requires removing the last old
-// replica while new replicas are capped at desired, which a floor above desired
-// forbids forever.
+// floor desired-maxUnavailable to min(minServing, desired). Without one the
+// step holds desired replicas available and says why (R3, R7), so a late or
+// silent Planner pauses the rollout instead of dropping capacity. Past the
+// deadline the floor is desired-fallbackMaxUnavailable, never below the
+// static floor. The ceiling is desired rather than the spec's
+// desired+maxSurge: completion requires removing the last old replica while
+// new replicas are capped at desired, which a floor above desired forbids
+// forever.
 func resolveRolloutPacingFloor(
 	decisionJSON string,
 	found bool,
@@ -93,15 +120,17 @@ func resolveRolloutPacingFloor(
 	now time.Time,
 	desired int32,
 	maxUnavailable int32,
+	fallbackMaxUnavailable int32,
 ) dynamo.RolloutPacing {
 	staticFloor := desired - maxUnavailable
-	pacing := dynamo.RolloutPacing{StaticFloor: staticFloor, Floor: staticFloor}
+	pacing := dynamo.RolloutPacing{StaticFloor: staticFloor, Floor: desired}
 
-	// Fall back to the static floor unless a decision is present, current and bound to this generation.
+	// Hold at desired unless a decision is present, current and bound to this generation.
 	var decision rolloutPacingDecision
 	switch {
 	case hasDeadline && !now.Before(deadline):
 		pacing.Reason = rolloutPacingDeadlinePassed
+		pacing.Floor = max(staticFloor, desired-fallbackMaxUnavailable)
 		return pacing
 	case !found:
 		pacing.Reason = rolloutPacingDecisionMissing
@@ -177,7 +206,9 @@ const (
 	conditionTypeRolloutPacing     = "RolloutPacing"
 	rolloutPacingReasonApplied     = "PlannerFloorApplied"
 	rolloutPacingReasonLimiting    = "PlannerFloorLimiting"
-	rolloutPacingReasonFallback    = "StaticFloorFallback"
+	rolloutPacingReasonHolding     = "HoldingForPlannerFloor"
+	rolloutPacingReasonFallback    = "DeadlineFallback"
+	rolloutPacingEventHolding      = "RolloutPacingHolding"
 	rolloutPacingEventFallback     = "RolloutPacingFallback"
 	rolloutPacingEventLimiting     = "RolloutPacingLimited"
 	rolloutPacingEventPlannerFloor = "RolloutPacingApplied"
@@ -200,13 +231,15 @@ func (r *workloadProgramResult) applyRolloutPacing(
 		return
 	}
 
-	// Any fallback outranks a limiting floor, which outranks a floor that changed nothing.
-	var fallbacks, limited, applied []string
+	// The deadline fallback outranks a hold, then a limiting floor, then a floor that changed nothing.
+	var fallbacks, holding, limited, applied []string
 	for _, name := range slices.Sorted(maps.Keys(pacing)) {
 		p := pacing[name]
 		switch {
+		case p.Reason == rolloutPacingDeadlinePassed:
+			fallbacks = append(fallbacks, fmt.Sprintf("%s: %s, fallback floor %d", name, p.Reason, p.Floor))
 		case p.Reason != rolloutPacingPlannerFloor:
-			fallbacks = append(fallbacks, fmt.Sprintf("%s: %s, static floor %d", name, p.Reason, p.StaticFloor))
+			holding = append(holding, fmt.Sprintf("%s: %s, holding %d until a Planner floor or the deadline", name, p.Reason, p.Floor))
 		case p.Limited:
 			limited = append(limited, fmt.Sprintf("%s: floor %d above static %d", name, p.Floor, p.StaticFloor))
 		default:
@@ -220,6 +253,10 @@ func (r *workloadProgramResult) applyRolloutPacing(
 		condition.Status, condition.Reason = metav1.ConditionFalse, rolloutPacingReasonFallback
 		condition.Message = strings.Join(fallbacks, "; ")
 		eventType, eventReason = corev1.EventTypeWarning, rolloutPacingEventFallback
+	case len(holding) > 0:
+		condition.Status, condition.Reason = metav1.ConditionFalse, rolloutPacingReasonHolding
+		condition.Message = strings.Join(holding, "; ")
+		eventType, eventReason = corev1.EventTypeWarning, rolloutPacingEventHolding
 	case len(limited) > 0:
 		condition.Status, condition.Reason = metav1.ConditionTrue, rolloutPacingReasonLimiting
 		condition.Message = strings.Join(limited, "; ")
@@ -261,6 +298,10 @@ func rolloutPacingWakeup(
 		if hasDeadline && p.Reason != rolloutPacingDeadlinePassed {
 			consider(deadline)
 		}
+	}
+	if next.IsZero() && len(pacing) > 0 && !hasDeadline {
+		// A hold before the rollout's start time is persisted has no deadline yet; look again once it is.
+		return time.Second, true
 	}
 	if next.IsZero() {
 		return 0, false

@@ -261,7 +261,7 @@ type RollingUpdateContext struct {
 // RolloutPacing records which availability floor paced one component's step.
 type RolloutPacing struct {
 	// Reason is PlannerFloor when a valid Planner decision set the floor, and
-	// otherwise why the static floor applied.
+	// otherwise why the step held at desired or used the deadline fallback.
 	Reason string
 	// StaticFloor is desired minus the static maxUnavailable.
 	StaticFloor int32
@@ -270,8 +270,8 @@ type RolloutPacing struct {
 	// Limited is true when the Planner floor kept more old replicas than the
 	// static floor would have.
 	Limited bool
-	// ExpiresAt is when the applied decision stops being valid; zero when the
-	// static floor applied.
+	// ExpiresAt is when the applied decision stops being valid; zero without
+	// one.
 	ExpiresAt time.Time
 }
 

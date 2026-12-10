@@ -71,7 +71,7 @@ func TestRolloutPacingWakeups(t *testing.T) {
 	}
 	require.NoError(t, c.Status().Update(t.Context(), &first))
 
-	t.Log("Roll the image with no decision published: the static floor applies")
+	t.Log("Roll the image with no decision published: the rollout holds")
 	require.NoError(t, retry.RetryOnConflict(retry.DefaultRetry, func() error {
 		if err := c.Get(t.Context(), key, dgd); err != nil {
 			return err
@@ -79,17 +79,17 @@ func TestRolloutPacingWakeups(t *testing.T) {
 		dgd.Spec.Components[0].PodTemplate.Spec.Containers[0].Image = "busybox:1.37"
 		return c.Update(t.Context(), dgd)
 	}))
-	requirePacingReason(t, c, key, rolloutPacingReasonFallback, rolloutPacingDecisionMissing)
+	requirePacingReason(t, c, key, rolloutPacingReasonHolding, rolloutPacingDecisionMissing)
 
 	t.Log("Publish a decision: only the DGDSA annotation changes, and the DGD reconciles")
 	require.NoError(t, c.Get(t.Context(), key, dgd))
 	publishPacingDecision(t, c, dgd, time.Hour)
-	requirePacingReason(t, c, key, rolloutPacingReasonApplied, "floor 10")
+	requirePacingReason(t, c, key, rolloutPacingReasonLimiting, "floor 10")
 
-	t.Log("Shorten the decision's life: the DGD requeues itself at expiresAt and falls back")
+	t.Log("Shorten the decision's life: the DGD requeues itself at expiresAt and holds")
 	publishPacingDecision(t, c, dgd, 3*time.Second)
-	requirePacingReason(t, c, key, rolloutPacingReasonApplied, "floor 10")
-	requirePacingReason(t, c, key, rolloutPacingReasonFallback, rolloutPacingDecisionExpired)
+	requirePacingReason(t, c, key, rolloutPacingReasonLimiting, "floor 10")
+	requirePacingReason(t, c, key, rolloutPacingReasonHolding, rolloutPacingDecisionExpired)
 }
 
 // publishPacingDecision writes a minServing 10 decision for dgd's generation

@@ -1614,12 +1614,13 @@ func (r *dgdWorkerRolloutReconciler) buildRollingUpdateContext(
 				break
 			}
 
-			// Planner may only raise the floor; record whether it held back old replicas the static floor would remove.
+			// The paced floor never goes below the static one; record whether it held back old replicas the static floor would remove.
 			decision, found, err := r.readRolloutPacingDecision(ctx, dgd, componentName)
 			if err != nil {
 				return dynamo.RollingUpdateContext{}, err
 			}
-			pacing := resolveRolloutPacingFloor(decision, found, dgd.Generation, deadline, hasDeadline, now, desired, maxUnavailable)
+			fallback := rolloutPacingFallbackMaxUnavailable(dgd.Annotations, desired, maxSurge)
+			pacing := resolveRolloutPacingFloor(decision, found, dgd.Generation, deadline, hasDeadline, now, desired, maxUnavailable, fallback)
 			minAvailable = pacing.Floor
 			oldTarget, newTarget = rollingStepTargets(desired, maxSurge, minAvailable, oldState, newState, holdOldGeneration)
 			staticOldTarget, _ := rollingStepTargets(desired, maxSurge, pacing.StaticFloor, oldState, newState, holdOldGeneration)

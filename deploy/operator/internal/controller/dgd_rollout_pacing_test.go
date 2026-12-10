@@ -6,6 +6,7 @@
 package controller
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"testing"
@@ -91,6 +92,8 @@ func TestRolloutPacingFloor(t *testing.T) {
 		optIn       bool
 		decision    *rolloutPacingDecision
 		rolloutAge  time.Duration
+		base        string // static maxUnavailable; "2" when empty
+		fallback    string // post-deadline maxUnavailable annotation
 		old, oldOK  int32
 		new, newOK  int32
 		expectOld   int32
@@ -113,23 +116,45 @@ func TestRolloutPacingFloor(t *testing.T) {
 			old:      8, oldOK: 8, new: 2, newOK: 2, expectOld: 6, expectNew: 2, expectedWhy: rolloutPacingPlannerFloor, limited: true,
 		},
 		{
-			name: "a missing adapter falls back to the static floor", optIn: true,
-			old: 10, oldOK: 10, expectOld: 6, expectNew: 0, expectedWhy: rolloutPacingDecisionMissing,
+			name: "no floor yet holds every desired replica, even on a 100% base", optIn: true, base: "100%",
+			old: 10, oldOK: 10, expectOld: 8, expectNew: 0, expectedWhy: rolloutPacingDecisionMissing, limited: true,
 		},
 		{
-			name: "past the deadline the static floor applies", optIn: true, decision: &valid, rolloutAge: 2 * time.Hour,
-			old: 10, oldOK: 10, expectOld: 6, expectNew: 0, expectedWhy: rolloutPacingDeadlinePassed,
+			name: "T2 an expired floor holds every desired replica", optIn: true,
+			decision: &rolloutPacingDecision{MinServing: 6, DGDGeneration: generation, ExpiresAt: metav1.NewTime(now.Add(-time.Minute))},
+			old:      10, oldOK: 10, expectOld: 8, expectNew: 0, expectedWhy: rolloutPacingDecisionExpired, limited: true,
+		},
+		{
+			name: "T3 a floor for another generation holds every desired replica", optIn: true,
+			decision: &rolloutPacingDecision{MinServing: 6, DGDGeneration: generation - 1, ExpiresAt: valid.ExpiresAt},
+			old:      10, oldOK: 10, expectOld: 8, expectNew: 0, expectedWhy: rolloutPacingGenerationMismatch, limited: true,
+		},
+		{
+			name: "past the deadline a 100% base falls back to 25%, not to the base", optIn: true, decision: &valid,
+			rolloutAge: 2 * time.Hour, base: "100%",
+			old: 10, oldOK: 10, expectOld: 6, expectNew: 0, expectedWhy: rolloutPacingDeadlinePassed, limited: true,
+		},
+		{
+			name: "past the deadline the fallback annotation sets maxUnavailable", optIn: true, decision: &valid,
+			rolloutAge: 2 * time.Hour, base: "100%", fallback: "1",
+			old: 10, oldOK: 10, expectOld: 7, expectNew: 0, expectedWhy: rolloutPacingDeadlinePassed, limited: true,
+		},
+		{
+			name: "past the deadline a base stricter than the fallback keeps its own floor", optIn: true, decision: &valid,
+			rolloutAge: 2 * time.Hour, base: "1",
+			old: 10, oldOK: 10, expectOld: 7, expectNew: 0, expectedWhy: rolloutPacingDeadlinePassed,
 		},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			t.Log("Build a DGD rolling 8 worker replicas with static maxUnavailable 2")
+			t.Log("Build a DGD rolling 8 worker replicas with the static maxUnavailable")
+			base := cmp.Or(tt.base, "2")
 			dgd := createTestDGD("paced", map[string]*nvidiacomv1alpha1.DynamoComponentDeploymentSharedSpec{
 				"worker": {
 					ComponentType: consts.ComponentTypeWorker,
 					Replicas:      new(int32(8)),
-					Annotations:   map[string]string{KubeAnnotationDeploymentRollingUpdateMaxUnavailable: "2"},
+					Annotations:   map[string]string{KubeAnnotationDeploymentRollingUpdateMaxUnavailable: base},
 				},
 			})
 			dgd.UID = "paced-uid"
@@ -137,6 +162,9 @@ func TestRolloutPacingFloor(t *testing.T) {
 			dgd.Annotations = map[string]string{consts.AnnotationCurrentWorkerHashV2: testOldWorkerHash}
 			if tt.optIn {
 				dgd.Annotations[KubeAnnotationRolloutPacing] = rolloutPacingPlanner
+			}
+			if tt.fallback != "" {
+				dgd.Annotations[KubeAnnotationRolloutPacingFallbackMaxUnavailable] = tt.fallback
 			}
 			dgd.Status.RollingUpdate = &nvidiacomv1beta1.RollingUpdateStatus{
 				Phase:     nvidiacomv1beta1.RollingUpdatePhaseInProgress,
@@ -167,7 +195,8 @@ func TestRolloutPacingFloor(t *testing.T) {
 			}
 			pacing := result.PacingByComponent["worker"]
 			assert.Equal(t, tt.expectedWhy, pacing.Reason)
-			assert.Equal(t, int32(6), pacing.StaticFloor)
+			_, staticMaxUnavailable := resolveRollingUpdateParams(map[string]string{KubeAnnotationDeploymentRollingUpdateMaxUnavailable: base}, 8)
+			assert.Equal(t, 8-staticMaxUnavailable, pacing.StaticFloor)
 			assert.Equal(t, tt.limited, pacing.Limited)
 		})
 	}
@@ -186,12 +215,12 @@ func TestResolveRolloutPacingFloor(t *testing.T) {
 	}{
 		{"a floor below the static floor changes nothing", `{"minServing":3,"dgdGeneration":1,"expiresAt":"` + future.UTC().Format(time.RFC3339) + `"}`, true, 6, rolloutPacingPlannerFloor},
 		{"a floor between static and desired applies", `{"minServing":7,"dgdGeneration":1,"expiresAt":"` + future.UTC().Format(time.RFC3339) + `"}`, true, 7, rolloutPacingPlannerFloor},
-		{"malformed JSON falls back", `{"minServing":`, true, 6, rolloutPacingDecisionMalformed},
-		{"a decision without expiry falls back", `{"minServing":8,"dgdGeneration":1}`, true, 6, rolloutPacingDecisionMalformed},
+		{"malformed JSON holds at desired", `{"minServing":`, true, 8, rolloutPacingDecisionMalformed},
+		{"a decision without expiry holds at desired", `{"minServing":6,"dgdGeneration":1}`, true, 8, rolloutPacingDecisionMalformed},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			pacing := resolveRolloutPacingFloor(tt.decision, tt.found, 1, time.Time{}, false, now, 8, 2)
+			pacing := resolveRolloutPacingFloor(tt.decision, tt.found, 1, time.Time{}, false, now, 8, 2, 2)
 			assert.Equal(t, tt.expectFloor, pacing.Floor)
 			assert.Equal(t, tt.expectWhy, pacing.Reason)
 		})
@@ -201,7 +230,8 @@ func TestResolveRolloutPacingFloor(t *testing.T) {
 func TestApplyRolloutPacing(t *testing.T) {
 	applied := dynamo.RolloutPacing{Reason: rolloutPacingPlannerFloor, StaticFloor: 6, Floor: 8}
 	limited := dynamo.RolloutPacing{Reason: rolloutPacingPlannerFloor, StaticFloor: 6, Floor: 8, Limited: true}
-	expired := dynamo.RolloutPacing{Reason: rolloutPacingDecisionExpired, StaticFloor: 6, Floor: 6}
+	expired := dynamo.RolloutPacing{Reason: rolloutPacingDecisionExpired, StaticFloor: 6, Floor: 8}
+	pastDeadline := dynamo.RolloutPacing{Reason: rolloutPacingDeadlinePassed, StaticFloor: 0, Floor: 6}
 
 	tests := []struct {
 		name           string
@@ -211,7 +241,8 @@ func TestApplyRolloutPacing(t *testing.T) {
 		expectEvent    string
 	}{
 		{"no paced components removes the condition", rolloutPacingReasonLimiting, nil, "", ""},
-		{"a fallback outranks a limiting floor and warns", rolloutPacingReasonLimiting, map[string]dynamo.RolloutPacing{"a": limited, "b": expired}, rolloutPacingReasonFallback, rolloutPacingEventFallback},
+		{"a hold outranks a limiting floor and warns", rolloutPacingReasonLimiting, map[string]dynamo.RolloutPacing{"a": limited, "b": expired}, rolloutPacingReasonHolding, rolloutPacingEventHolding},
+		{"the deadline fallback outranks a hold and warns", rolloutPacingReasonHolding, map[string]dynamo.RolloutPacing{"a": expired, "b": pastDeadline}, rolloutPacingReasonFallback, rolloutPacingEventFallback},
 		{"a newly limiting floor emits an event", rolloutPacingReasonApplied, map[string]dynamo.RolloutPacing{"a": limited}, rolloutPacingReasonLimiting, rolloutPacingEventLimiting},
 		{"an unchanged reason emits nothing", rolloutPacingReasonLimiting, map[string]dynamo.RolloutPacing{"a": limited}, rolloutPacingReasonLimiting, ""},
 		{"a floor that changed nothing is reported as applied", "", map[string]dynamo.RolloutPacing{"a": applied}, rolloutPacingReasonApplied, rolloutPacingEventPlannerFloor},
@@ -243,7 +274,7 @@ func TestApplyRolloutPacing(t *testing.T) {
 			require.Len(t, result.Events, 1)
 			assert.Equal(t, tt.expectEvent, result.Events[0].Reason)
 			wantType := corev1.EventTypeNormal
-			if tt.expectEvent == rolloutPacingEventFallback {
+			if tt.expectEvent == rolloutPacingEventFallback || tt.expectEvent == rolloutPacingEventHolding {
 				wantType = corev1.EventTypeWarning
 			}
 			assert.Equal(t, wantType, result.Events[0].Type)
@@ -256,7 +287,7 @@ func TestRolloutPacingWakeup(t *testing.T) {
 	started := metav1.NewTime(now.Add(-50 * time.Minute))
 	expiresSoon := dynamo.RolloutPacing{Reason: rolloutPacingPlannerFloor, ExpiresAt: now.Add(2 * time.Minute)}
 	expiresLater := dynamo.RolloutPacing{Reason: rolloutPacingPlannerFloor, ExpiresAt: now.Add(20 * time.Minute)}
-	fallback := dynamo.RolloutPacing{Reason: rolloutPacingDecisionExpired}
+	holding := dynamo.RolloutPacing{Reason: rolloutPacingDecisionExpired}
 	lapsed := dynamo.RolloutPacing{Reason: rolloutPacingPlannerFloor, ExpiresAt: now.Add(-time.Millisecond)}
 	pastDeadline := dynamo.RolloutPacing{Reason: rolloutPacingDeadlinePassed}
 	overdue := metav1.NewTime(now.Add(-61 * time.Minute))
@@ -271,8 +302,8 @@ func TestRolloutPacingWakeup(t *testing.T) {
 		{"no paced component never wakes", nil, &started, false, 0},
 		{"the earliest decision expiry wins", map[string]dynamo.RolloutPacing{"a": expiresLater, "b": expiresSoon}, &started, true, 2 * time.Minute},
 		{"the deadline wins when it comes first", map[string]dynamo.RolloutPacing{"a": expiresLater}, &started, true, 10 * time.Minute},
-		{"a fallback still wakes at the deadline", map[string]dynamo.RolloutPacing{"a": fallback}, &started, true, 10 * time.Minute},
-		{"a fallback without a start time has nothing to wait for", map[string]dynamo.RolloutPacing{"a": fallback}, nil, false, 0},
+		{"a hold wakes at the deadline", map[string]dynamo.RolloutPacing{"a": holding}, &started, true, 10 * time.Minute},
+		{"a hold without a start time looks again once it is persisted", map[string]dynamo.RolloutPacing{"a": holding}, nil, true, time.Second},
 		{"S009 an expiry crossed after the step requeues at once", map[string]dynamo.RolloutPacing{"a": lapsed}, &started, true, time.Nanosecond},
 		{"S009 a deadline crossed after the step requeues at once", map[string]dynamo.RolloutPacing{"a": expiresLater}, &overdue, true, time.Nanosecond},
 		{"a step that already saw the deadline does not spin", map[string]dynamo.RolloutPacing{"a": pastDeadline}, &overdue, false, 0},
