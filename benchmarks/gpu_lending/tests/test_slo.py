@@ -62,7 +62,7 @@ def test_interval_is_not_certified_before_it_has_elapsed_under_load():
     assert endpoint(load, 0.0, 6.0) == (None, 5.0)
     assert endpoint(load, 0.0, 34.9) == (None, 5.0)
     assert endpoint(load, 0.0, 35.0) == (5.0, 5.0)
-    load[20] = req(10.0, "b", ok=False)  # a failure sent later inside [5, 35)
+    load[20] = Request(10.0, "b", 101, True, 10.2, 12.2, 50, True)  # a short reply sent later inside [5, 35)
     assert endpoint(load, 0.0, 100.0)[0] == 10.25
 
 
