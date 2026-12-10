@@ -38,6 +38,12 @@ def fit(context_tokens, output_tokens, max_model_len=8192, reserve=64):
     return min(context_tokens, max_model_len - output_tokens - reserve), output_tokens
 
 
+def read_schedule(path):
+    """(offset_s, context_tokens, output_tokens) rows from a headerless CSV, in time order."""
+    with open(path, newline="") as stream:
+        return [(float(t), int(c), int(g)) for t, c, g in csv.reader(stream)]
+
+
 def thin_to_pool(arrivals, service_s, replicas, capacity_rps, headroom=0.2, seed=0):
     """Thin a trace so that its peak needs replicas / (1 + headroom) replicas.
 

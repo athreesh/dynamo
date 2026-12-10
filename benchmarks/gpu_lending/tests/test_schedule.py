@@ -6,7 +6,7 @@ import itertools
 import pytest
 
 from benchmarks.gpu_lending.harvest.demand import concurrency
-from benchmarks.gpu_lending.load.schedule import RateBlock, fit, read_lengths, thin_to_pool
+from benchmarks.gpu_lending.load.schedule import RateBlock, fit, read_lengths, read_schedule, thin_to_pool
 
 
 def test_fit_shortens_only_the_context_and_rejects_an_impossible_output():
@@ -64,3 +64,9 @@ def test_rate_block_follows_a_rate_change_and_stops():
     assert faster[-1][0] / 2000 == pytest.approx(0.025, rel=0.1)
     block.stop()
     assert list(iterator) == []
+
+
+def test_read_schedule(tmp_path):
+    path = tmp_path / "window.csv"
+    path.write_text("0.25,928,41\n1.5,3830,342\n")
+    assert read_schedule(path) == [(0.25, 928, 41), (1.5, 3830, 342)]
