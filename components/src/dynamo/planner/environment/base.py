@@ -9,7 +9,7 @@ import logging
 from typing import Optional
 
 from dynamo.planner.config.backend_components import WORKER_COMPONENT_NAMES
-from dynamo.planner.config.defaults import SubComponentType, TargetReplica
+from dynamo.planner.config.defaults import PoolDemand, SubComponentType, TargetReplica
 from dynamo.planner.config.planner_config import PlannerConfig
 from dynamo.planner.connectors.base import (
     PlannerConnector,
@@ -223,6 +223,12 @@ class PlannerEnvironmentImpl(PlannerEnvironment):
         self, targets: list[TargetReplica], blocking: bool = False
     ) -> None:
         await self.controller.set_component_replicas(targets, blocking=blocking)
+
+    def publish_rollout_floors(self, demands: list[PoolDemand]) -> None:
+        # Only the Kubernetes connector paces rollouts.
+        publish = getattr(self.controller, "publish_rollout_floors", None)
+        if publish is not None:
+            publish(demands, self.config.throughput_adjustment_interval_seconds)
 
     async def apply_batch_drain_limits(
         self, decisions: list[BatchDrainLimitDecision]
