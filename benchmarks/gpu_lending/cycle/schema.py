@@ -64,6 +64,7 @@ class CycleResult:
     work: BorrowerWork = field(default_factory=BorrowerWork)
     identity: dict[str, str] = field(default_factory=dict)  # gpu_uuid, pod UIDs
     cleanup_error: str | None = None
+    work_error: str | None = None  # the borrower's ledger could not be read
 
     def at(self, phase):
         for mark in self.marks:

@@ -112,6 +112,14 @@ def run_cycle(
             mark(s.RECALL_TRIGGER)
             run(RECALL_STEPS, recall_timeout_s)
         result.identity = backend.identity()
+        # Work is collected after the recall steps, so a slow or failing
+        # ledger read can never delay the serving pod or fail the recall.
+        collect = getattr(backend, "collect_work", None)
+        if collect is not None:
+            try:
+                result.work = collect() or result.work
+            except Exception as error:  # noqa: BLE001
+                result.work_error = f"{type(error).__name__}: {error}"
     finally:
         try:
             backend.cleanup()

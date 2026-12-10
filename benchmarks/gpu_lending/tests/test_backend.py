@@ -192,17 +192,18 @@ def test_second_cycle_on_a_slot_records_only_its_own_pods():
     assert pods_seen == {"slot0-serve-1", "slot0-borrow-2", "slot0-serve-2"}
 
 
-def test_unreadable_ledger_is_recorded_and_serving_still_returns():
+def test_ledger_trouble_never_touches_the_recall():
     clock = Clock()
     backend, kube = make(clock)
 
-    def broken(lease):
+    def slow_then_broken(lease):
+        clock.sleep(500)  # far beyond the recall deadline
         raise OSError("stale file handle")
 
-    backend.rollouts.work = broken
-    result = run_cycle(backend, "c1", lease_s=60, clock=clock)
+    backend.rollouts.work = slow_then_broken
+    result = run_cycle(backend, "c1", lease_s=60, recall_timeout_s=60, clock=clock)
     assert result.outcome == s.OK and backend.gateway.routed == {"slot0-serve-1"}
-    assert result.identity["ledger_error"] == "OSError: stale file handle"
+    assert result.recall_seconds < 60 and result.work_error == "OSError: stale file handle"
     assert result.work == s.BorrowerWork()
 
 

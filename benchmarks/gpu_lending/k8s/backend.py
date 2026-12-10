@@ -38,7 +38,7 @@ class KubeBackend:
         self.generation = 0
         self.serving_name = self.serving_uid = self.borrower_name = self.borrower_uid = None
         self.serving_gpu = self.borrower_gpu = None
-        self.uids, self.observed = {}, {}
+        self.uids, self.observed, self.exited_lease = {}, {}, None
 
     def adopt(self, serving_name):
         """Take over an already running serving pod as this slot's replica."""
@@ -107,17 +107,16 @@ class KubeBackend:
         self.kube.delete_pod(self.borrower_name, self.borrower_uid)
 
     def wait_device_released(self, deadline):
-        """Returns the lease's work, read only after the borrower has exited:
-        a trajectory it finished while terminating still counts. A ledger
-        that cannot be read is recorded and does not delay the serving pod."""
-        name = self.borrower_name
-        self._released("borrower", name, self.borrower_uid, self.borrower_gpu, deadline)
+        self._released("borrower", self.borrower_name, self.borrower_uid, self.borrower_gpu, deadline)
+        self.exited_lease = self.borrower_name
         self.borrower_name = self.borrower_uid = self.borrower_gpu = None
-        try:
-            return self.rollouts.work(name)
-        except Exception as error:  # noqa: BLE001 - accounting must not block the recall
-            self.observed["ledger_error"] = f"{type(error).__name__}: {error}"
-            return None
+
+    def collect_work(self):
+        """The last lease's work, read after the borrower exited (so a
+        trajectory flushed while terminating counts) and after the recall
+        steps (so the read cannot hold up the serving pod)."""
+        lease, self.exited_lease = self.exited_lease, None
+        return self.rollouts.work(lease) if lease else None
 
     def start_serving(self, deadline):
         name = f"{self.slot}-serve-{self.generation}"
