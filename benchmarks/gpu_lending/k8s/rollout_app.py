@@ -36,7 +36,7 @@ WORDS = "state action reward goal step plan tool result error retry observe valu
 class Ledger:
     def __init__(self, path):
         Path(path).parent.mkdir(parents=True, exist_ok=True)
-        self.stream = open(path, "a")
+        self.stream = open(path, "x")  # one ledger per pod; refuse to add to an earlier lease's file
         self.completed = self.in_flight = 0
         self.first_token = False
 
