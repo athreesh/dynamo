@@ -190,7 +190,7 @@ def _demand(component, replicas):
 
 @pytest.mark.parametrize(
     "annotation,expected",
-    [(None, 5), ("0.9", 5), ("0.8", 6), ("1", 5), ("0", 5), ("1.5", 5), ("x", 5)],
+    [(None, 5), ("0.8", 6), ("1e-320", 2**31 - 1), ("0", 5), ("1.5", 5), ("x", 5)],
 )
 def test_connector_sizes_the_floor_at_the_dgd_floor_utilization(
     connector, annotation, expected

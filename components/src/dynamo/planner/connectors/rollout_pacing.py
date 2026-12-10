@@ -89,13 +89,13 @@ def floor_utilization(deployment: Mapping) -> float:
 
 
 def decision_payload(
-    min_serving: int, generation: int, now: datetime, interval_s: float, writer: str
+    min_serving: float, generation: int, now: datetime, interval_s: float, writer: str
 ) -> str:
     """Serialize one decision as the operator's rolloutPacingDecision JSON."""
     expires = now + timedelta(seconds=DECISION_LIFETIME_INTERVALS * interval_s)
     return json.dumps(
         {
-            "minServing": int(min_serving),
+            "minServing": math.ceil(min(min_serving, 2**31 - 1)),  # the wire is int32
             "dgdGeneration": generation,
             "expiresAt": expires.astimezone(timezone.utc).strftime(
                 "%Y-%m-%dT%H:%M:%SZ"
@@ -109,7 +109,7 @@ def decision_payload(
 def publish_rollout_floors(
     api: ScalingAdapterAPI,
     graph_deployment_name: str,
-    floors: Mapping[str, int],
+    floors: Mapping[str, float],
     generation: int,
     interval_s: float,
     writer: str,

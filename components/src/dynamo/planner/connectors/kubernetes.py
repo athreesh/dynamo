@@ -17,7 +17,6 @@ import asyncio
 import copy
 import json
 import logging
-import math
 import os
 import uuid
 from collections.abc import Mapping
@@ -1476,7 +1475,7 @@ class KubernetesConnector(PlannerConnector):
         if generation is None:
             return []
         utilization = floor_utilization(deployment)
-        floors: dict[str, int] = {}
+        floors: dict[str, float] = {}
         for demand in demands:
             service = get_component_from_type_or_name(
                 deployment,
@@ -1484,7 +1483,7 @@ class KubernetesConnector(PlannerConnector):
                 component_name=demand.component_name,
             )
             if "scalingAdapter" in service.service:
-                floors[service.name] = math.ceil(demand.replicas / utilization)
+                floors[service.name] = demand.replicas / utilization
         return publish_rollout_floors(
             self.kube_api,
             self.graph_deployment_name,
