@@ -1,0 +1,96 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+"""Thin kubectl wrapper: always an explicit kubeconfig and namespace."""
+
+import datetime
+import json
+import subprocess
+
+PHASE_PREFIX = "LEND_PHASE "
+RESTORE_SUMMARY = "Restore timing summary"
+
+
+def _seconds(stamp):
+    return datetime.datetime.fromisoformat(stamp.replace("Z", "+00:00")).timestamp()
+
+
+def pod_timeline(pod):
+    """Seconds from pod creation to each true condition and to container start."""
+    created = _seconds(pod["metadata"]["creationTimestamp"])
+    status = pod.get("status", {})
+    out = {
+        c["type"]: _seconds(c["lastTransitionTime"]) - created
+        for c in status.get("conditions", [])
+        if c["status"] == "True"
+    }
+    for container in status.get("containerStatuses", []):
+        started = container.get("state", {}).get("running", {}).get("startedAt")
+        if started:
+            out["ContainerStarted"] = _seconds(started) - created
+    return out
+
+
+def phase_events(log_text):
+    """Phase records the serving app printed, in order."""
+    return [
+        json.loads(line.split(PHASE_PREFIX, 1)[1]) for line in log_text.splitlines() if PHASE_PREFIX in line
+    ]
+
+
+def restore_summary(agent_log, namespace, pod):
+    """The agent's phase durations (Go duration strings) for one restored pod."""
+    found = None
+    for line in agent_log.splitlines():
+        if RESTORE_SUMMARY in line and "{" in line:
+            record = json.loads(line[line.index("{") :])
+            if record.get("pod") == f"{namespace}/{pod}":
+                found = record["restore"]
+    return found
+
+
+class Kube:
+    def __init__(self, kubeconfig, namespace, run=subprocess.run):
+        self.kubeconfig, self.namespace, self._run = kubeconfig, namespace, run
+
+    def kubectl(self, *args, stdin=None, namespace=None, check=True):
+        command = ["kubectl", "--kubeconfig", self.kubeconfig, "-n", namespace or self.namespace, *args]
+        done = self._run(command, input=stdin, capture_output=True, text=True)
+        if check and done.returncode != 0:
+            raise RuntimeError(f"kubectl {' '.join(args)} failed: {done.stderr.strip()}")
+        return done.stdout
+
+    def apply(self, manifest):
+        return self.kubectl("apply", "-f", "-", stdin=json.dumps(manifest))
+
+    def pod(self, name):
+        """The pod as a dict, or None when it does not exist."""
+        out = self.kubectl("get", "pod", name, "-o", "json", "--ignore-not-found")
+        return json.loads(out) if out.strip() else None
+
+    def is_ready(self, name):
+        pod = self.pod(name)
+        if pod is None:
+            return False
+        if pod.get("status", {}).get("phase") == "Failed":
+            raise RuntimeError(f"pod {name} failed")
+        return any(
+            c["type"] == "Ready" and c["status"] == "True" for c in pod.get("status", {}).get("conditions", [])
+        )
+
+    def delete_pod(self, name, uid):
+        """Delete a pod only if it is still the one we started."""
+        pod = self.pod(name)
+        if pod is None:
+            return False
+        if pod["metadata"]["uid"] != uid:
+            raise RuntimeError(f"pod {name} has uid {pod['metadata']['uid']}, expected {uid}; not deleting")
+        self.kubectl("delete", "pod", name, "--wait=false")
+        return True
+
+    def logs(self, name, container="main", namespace=None):
+        return self.kubectl("logs", name, "-c", container, namespace=namespace)
+
+    def gpu_uuid(self, name):
+        out = self.kubectl("exec", name, "--", "nvidia-smi", "--query-gpu=uuid", "--format=csv,noheader")
+        return out.strip()
