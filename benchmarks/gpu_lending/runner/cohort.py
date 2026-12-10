@@ -6,7 +6,8 @@
 The load holds a rate the reduced pool can carry while GPUs are lent, and
 steps at each recall trigger to a rate that needs the whole pool, which is
 what makes a recall endpoint certifiable. Cycles rotate over the pool's
-slots. One JSON line is written per cycle, so a stopped cohort resumes.
+slots. One JSON line is written per cycle, and one per recovery, so a
+stopped cohort resumes without repeating or losing an attempt.
 """
 
 import json
@@ -80,7 +81,8 @@ def recover(backend, timeout_s, clock=time):
 def completed(path):
     try:
         with open(path) as stream:
-            return {json.loads(line)["cycle"]["cycle_id"] for line in stream if line.strip()}
+            records = [json.loads(line) for line in stream if line.strip()]
+            return {r["cycle"]["cycle_id"] for r in records if "cycle" in r}
     except FileNotFoundError:
         return set()
 
@@ -114,14 +116,25 @@ def run_cohort(backends, kube, out_path, *, cycles, lease_s, concurrent=1, recal
             thread.start()
         for thread in threads:
             thread.join()
+        # Every attempt is on disk before any recovery is tried, so a recovery
+        # that fails and stops the cohort cannot drop a recall from the record.
         with open(out_path, "a") as stream:
             for n in todo:
                 backend, result = results[n]
-                recovered = recover(backend, recover_timeout_s, clock)
                 record = {"cycle": asdict(result), "slot": backend.slot, "injected": inject.get(n),
-                          "recovered": recovered, "concurrent": len(todo)}  # fmt: skip
+                          "concurrent": len(todo)}  # fmt: skip
                 stream.write(json.dumps(record, sort_keys=True) + "\n")
-                stream.flush()
+        for n in todo:
+            backend, result = results[n]
+            outcome = {"cycle_id": result.cycle_id, "slot": backend.slot, "acted": None, "error": None}
+            try:
+                outcome["acted"] = recover(backend, recover_timeout_s, clock)
+            except Exception as error:  # noqa: BLE001 - recorded, then the cohort stops
+                outcome["error"] = f"{type(error).__name__}: {error}"
+            with open(out_path, "a") as stream:
+                stream.write(json.dumps({"recovery": outcome}, sort_keys=True) + "\n")
+            if outcome["error"]:
+                raise RuntimeError(f"slot {backend.slot} could not be recovered: {outcome['error']}")
         clock.sleep(settle_s)  # let the pool run at the full-pool rate before the next lend
 
 
