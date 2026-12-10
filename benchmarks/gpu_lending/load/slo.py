@@ -44,35 +44,35 @@ def attainment(requests, slo):
     return sum(r.meets(slo) for r in requests) / len(requests)
 
 
-def window(requests, start_s, end_s):
-    return [r for r in requests if start_s <= r.send_s < end_s]
-
-
 def recall_endpoint(requests, slo, replica, not_before_s, covered_s, min_requests, interval_s=30.0):
     """Start of the first interval in which the returned replica did its job.
 
-    An interval qualifies when it opens with a request routed to the replica,
-    it holds more than min_requests(start_s, end_s) requests (the most the
-    pool, as it stood during that interval, could serve within the SLO
-    without that replica, so the load needed it), every request routed to the replica met the SLO, and the whole pool
-    reached the SLO target. A quiet interval never qualifies. covered_s is
-    how far the load has run: an interval is judged only once it has fully
-    elapsed under load, so a request not yet sent can still disqualify it.
-    Returns (start_s, None) for the first qualifying interval, (None,
-    "pending") when an earlier candidate cannot be judged yet, and (None,
-    "none") when no candidate qualifies.
+    requests must be in send order. An interval qualifies when it opens with
+    a request routed to the replica, it holds more than
+    min_requests(start_s, end_s) requests (the most the pool, as it stood
+    during that interval, could serve within the SLO without that replica, so
+    the load needed it), every request routed to the replica met the SLO, and
+    the whole pool reached the SLO target. covered_s is how far the load has
+    run: an interval is judged only once it has fully elapsed under load, so
+    a request not yet sent can still disqualify it.
+
+    Returns (start_s, resume_s): start_s is None until an interval qualifies;
+    resume_s is where the next call may start (pass it as not_before_s with
+    only the requests sent since), because all before it is rejected for good.
     """
-    requests = sorted(requests, key=lambda r: r.send_s)
-    for candidate in requests:
+    end = 0
+    for index, candidate in enumerate(requests):
         if candidate.replica != replica or candidate.send_s < not_before_s:
             continue
-        inside = window(requests, candidate.send_s, candidate.send_s + interval_s)
-        mine = [r for r in inside if r.replica == replica]
-        if any(r.done and not r.meets(slo) for r in mine):
+        limit_s = candidate.send_s + interval_s
+        end = max(end, index)
+        while end < len(requests) and requests[end].send_s < limit_s:
+            end += 1
+        inside = requests[index:end]
+        if any(r.done and r.replica == replica and not r.meets(slo) for r in inside):
             continue  # already disqualified, whatever is still in flight
-        if candidate.send_s + interval_s > covered_s or not all(r.done for r in inside):
-            return None, "pending"
-        needed = min_requests(candidate.send_s, candidate.send_s + interval_s)
-        if len(inside) > needed and attainment(inside, slo) >= slo.target:
-            return candidate.send_s, None
-    return None, "none"
+        if limit_s > covered_s or not all(r.done for r in inside):
+            return None, candidate.send_s
+        if len(inside) > min_requests(candidate.send_s, limit_s) and attainment(inside, slo) >= slo.target:
+            return candidate.send_s, candidate.send_s
+    return None, max(not_before_s, covered_s - interval_s) if requests else not_before_s
