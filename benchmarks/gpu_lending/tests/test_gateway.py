@@ -29,7 +29,7 @@ def sender(service_s=0.02, fail_ip=None, seen=None):
 
 def test_requests_spread_by_load_and_failures_are_misses():
     seen = []
-    gateway = Gateway(SLO, sender(fail_ip="10.0.0.2", seen=seen), poll_s=0.01)
+    gateway = Gateway(SLO, sender(fail_ip="10.0.0.2", seen=seen), capacity_rps=1.0, poll_s=0.01)
     gateway.add("a", "10.0.0.1")
     gateway.add("b", "10.0.0.2")
     asyncio.run(gateway.run([(i * 0.001, 50, 1) for i in range(40)]))
@@ -40,7 +40,7 @@ def test_requests_spread_by_load_and_failures_are_misses():
 
 
 def test_no_routable_replica_is_a_miss_and_removed_replica_gets_nothing():
-    gateway = Gateway(SLO, sender())
+    gateway = Gateway(SLO, sender(), capacity_rps=1.0)
     asyncio.run(gateway.run([(0.0, 10, 1)]))
     assert gateway.requests[0].replica is None and not gateway.requests[0].meets(SLO)
     gateway.add("a", "10.0.0.1")
@@ -51,7 +51,7 @@ def test_no_routable_replica_is_a_miss_and_removed_replica_gets_nothing():
 
 
 def test_back_end_calls_work_from_another_thread_while_load_runs():
-    gateway = Gateway(SLO, sender(service_s=0.05), poll_s=0.01)
+    gateway = Gateway(SLO, sender(service_s=0.05), capacity_rps=1.0, poll_s=0.01)
     gateway.add("a", "10.0.0.1")
     result = {}
 
@@ -77,7 +77,7 @@ def test_back_end_calls_work_from_another_thread_while_load_runs():
 
 
 def test_wait_drained_times_out_when_requests_never_finish():
-    gateway = Gateway(SLO, sender(), poll_s=0.01)
+    gateway = Gateway(SLO, sender(), capacity_rps=1.0, poll_s=0.01)
     gateway.add("a", "10.0.0.1")
     gateway.in_flight["a"] = 1
     with pytest.raises(StepTimeout):
@@ -86,19 +86,25 @@ def test_wait_drained_times_out_when_requests_never_finish():
 
 def test_probe_gets_the_time_left_and_refuses_a_passed_deadline():
     given = []
-    gateway = Gateway(SLO, sender(), probe=lambda ip, timeout_s: given.append((ip, timeout_s)))
+    gateway = Gateway(SLO, sender(), capacity_rps=1.0, probe=lambda ip, timeout_s: given.append((ip, timeout_s)))
     gateway.first_token("10.0.0.1", time.monotonic() + 5)
     assert given[0][0] == "10.0.0.1" and 4 < given[0][1] <= 5
     with pytest.raises(StepTimeout):
         gateway.first_token("10.0.0.1", time.monotonic() - 1)
 
 
-def test_endpoint_needs_load_to_cover_the_interval():
-    gateway = Gateway(SLO, sender(service_s=0.0), poll_s=0.01)
+def test_endpoint_needs_load_that_covers_the_interval_and_needs_the_replica():
+    gateway = Gateway(SLO, sender(service_s=0.0), capacity_rps=1.0, poll_s=0.01)
     gateway.add("a", "10.0.0.1")
-    asyncio.run(gateway.run([(0.0, 10, 1), (0.05, 10, 1)]))
-    # The schedule ended after 0.05 s, so no 30 s interval was ever under load.
+    gateway.add("b", "10.0.0.2")
+    asyncio.run(gateway.run([(i * 0.001, 10, 1) for i in range(40)]))
+    first_b = min(r.send_s for r in gateway.requests if r.replica == "b")
+    # The schedule ended at once, so no 30 s interval was ever under load.
     with pytest.raises(StepTimeout):
-        gateway.recall_endpoint("a", time.monotonic() + 0.05)
-    gateway.ended_s = gateway.requests[0].send_s + 30.0
-    assert gateway.recall_endpoint("a", time.monotonic() + 0.05) == int(gateway.requests[0].send_s * 1e9)
+        gateway.recall_endpoint("b", time.monotonic() + 0.05)
+    gateway.ended_s = first_b + 30.0
+    # One other replica at 1 request/s carries 30 requests in 30 s; 40 arrived, so "b" was needed.
+    assert gateway.recall_endpoint("b", time.monotonic() + 0.05) == int(first_b * 1e9)
+    gateway.capacity_rps = 2.0  # now the other replica could have carried all 40
+    with pytest.raises(StepTimeout):
+        gateway.recall_endpoint("b", time.monotonic() + 0.05)
