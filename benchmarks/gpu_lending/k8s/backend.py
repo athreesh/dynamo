@@ -108,11 +108,16 @@ class KubeBackend:
 
     def wait_device_released(self, deadline):
         """Returns the lease's work, read only after the borrower has exited:
-        a trajectory it finished while terminating still counts."""
+        a trajectory it finished while terminating still counts. A ledger
+        that cannot be read is recorded and does not delay the serving pod."""
         name = self.borrower_name
         self._released("borrower", name, self.borrower_uid, self.borrower_gpu, deadline)
         self.borrower_name = self.borrower_uid = self.borrower_gpu = None
-        return self.rollouts.work(name)
+        try:
+            return self.rollouts.work(name)
+        except Exception as error:  # noqa: BLE001 - accounting must not block the recall
+            self.observed["ledger_error"] = f"{type(error).__name__}: {error}"
+            return None
 
     def start_serving(self, deadline):
         name = f"{self.slot}-serve-{self.generation}"
