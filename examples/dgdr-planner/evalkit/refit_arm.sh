@@ -34,10 +34,14 @@ cd "$OUT/refit"
 W=$("${R[@]}" cut "$DGD" --minutes "$mins" 2> cut.err | tail -1) || { log "ARM FAILED: cut ($(tail -1 cut.err))"; exit 1; }
 log "window $W ($mins min)"
 NAME="$DGD-refit"
-"${R[@]}" request "$DGD" "$SEARCH" --window "$W" --name "$NAME" --planner "$PLANNER" \
+# The search file may be another model's (a shared example); the re-fit scores the arm's MODEL.
+python3 -c 'import sys, yaml; s = yaml.safe_load(open(sys.argv[1])); s["spec"]["model"]["name"] = sys.argv[2]; print(yaml.safe_dump(s))' \
+  "$SEARCH" "$MODEL" > search.yaml
+"${R[@]}" request "$DGD" search.yaml --window "$W" --name "$NAME" --planner "$PLANNER" \
   ${THETA:+--rope-theta "$THETA"} > refit.yaml || { log "ARM FAILED: request"; exit 1; }
 k delete dgdr "$NAME" --ignore-not-found --wait=true >/dev/null
-k create -f refit.yaml >/dev/null && log "re-fit request $NAME created"
+k create -f refit.yaml >/dev/null || { log "ARM FAILED: re-fit request rejected at create"; exit 1; }
+log "re-fit request $NAME created"
 if ! PICK=$("$HERE/pick.sh" "$NAME" --choose 2>> steps.log); then
   log "NO RE-FIT: no Candidate meets the rule (refit/pick.txt); the live shape stays"; exit 0
 fi
