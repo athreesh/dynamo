@@ -29,6 +29,8 @@ def serving_pod(
     checkpoint=False,
     restore_from=None,
     image=IMAGE,
+    script="app.py",
+    env_extra=None,
     cpu="8",
     memory="48Gi",
 ):
@@ -37,17 +39,19 @@ def serving_pod(
     restore_from names a PodSnapshot: the pod then carries the restore
     annotation and no arguments, because the engine comes from the snapshot.
     checkpoint parks a freshly started engine for capture instead of serving.
+    script picks another program from the same ConfigMap (the rollout borrower).
     """
     if restore_from and (checkpoint or model_path):
         raise ValueError("a restored pod takes its model and mode from the snapshot")
     if not restore_from and not model_path:
         raise ValueError("model_path is required unless restoring")
     env = [{"name": "HF_HUB_OFFLINE", "value": "1"}, {"name": "SNAPSHOT_CONTROL_DIR", "value": "/snapshot-control"}]
+    env += [{"name": k, "value": str(v)} for k, v in (env_extra or {}).items()]
     container = {
         "name": "main",
         "image": image,
         "imagePullPolicy": "IfNotPresent",
-        "command": ["python3", "/snapshot-app/app.py"],
+        "command": ["python3", f"/snapshot-app/{script}"],
         "env": env,
         "ports": [{"name": "api", "containerPort": 8000}],
         "resources": {"limits": {"nvidia.com/gpu": "1"}, "requests": {"cpu": cpu, "memory": memory}},
