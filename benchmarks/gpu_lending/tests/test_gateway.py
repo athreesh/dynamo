@@ -15,9 +15,9 @@ SLO = Slo(ttft_s=0.5, tpot_s=0.05, target=0.99)
 
 
 def sender(service_s=0.02, fail_ip=None, seen=None):
-    async def send(ip, request, text):
+    async def send(ip, request, context_tokens):
         if seen is not None:
-            seen.append((ip, len(text.split())))
+            seen.append((ip, context_tokens))
         if ip == fail_ip:
             raise RuntimeError("connection refused")
         await asyncio.sleep(service_s)
@@ -113,3 +113,16 @@ def test_endpoint_needs_load_that_covers_the_interval_and_needs_the_replica():
         gateway.recall_endpoint("b", time.monotonic() + 0.05)
     assert gateway.servable_without_one(first_b, first_b + 30.0) == 45.0
     assert gateway.servable_without_one(first_b + 31.0, first_b + 61.0) == 0.0
+
+
+def test_a_poll_cannot_see_coverage_newer_than_its_requests():
+    gateway = Gateway(SLO, sender(), capacity_rps=1.0, probe=None)
+    gateway.add("a", "10.0.0.1")
+    with gateway.lock:  # a poll holds the lock while it reads requests and the coverage time
+        admitted = threading.Thread(target=gateway._admit, args=(1,))
+        admitted.start()
+        admitted.join(timeout=0.1)
+        assert admitted.is_alive() and gateway.requests == []  # the arrival waits unstamped
+        covered_s = time.monotonic()
+    admitted.join()
+    assert gateway.requests[0].send_s >= covered_s  # it falls after the poll's coverage

@@ -3,10 +3,9 @@
 
 """Open-loop load over a changing set of replicas.
 
-Requests leave on the trace's schedule whether or not earlier ones have
-finished, and go to the replica with the fewest in flight. A request that
-arrives when no replica is routable is a miss, not a retry. The lending
-back end adds and removes replicas from another thread.
+Requests leave on schedule whether or not earlier ones have finished, and go
+to the replica with the fewest in flight. With no routable replica a request
+is a miss, not a retry. The lending back end changes the set from another thread.
 """
 
 import asyncio
@@ -18,27 +17,16 @@ import time
 from ..cycle.machine import StepTimeout
 from . import slo as slo_module
 
-WORDS = "the of and to in is that for it as was with be by on not this are or from at which but have".split()
-
-
-def prompt(rng, tokens):  # about one token per word; checked against the tokenizer in the runbook
-    return " ".join(rng.choices(WORDS, k=max(1, tokens)))
-
-
 class Gateway:
     def __init__(self, slo, send, *, capacity_rps, probe, seed=0, poll_s=0.25, sink=None):
         """capacity_rps: calibrated requests per second one replica serves within the SLO.
-        send(ip, request, text) streams one completion; probe(ip, timeout_s) blocks to a first token."""
-        self.capacity_rps = capacity_rps
-        self.sizes = [(0.0, 0)]  # (monotonic s, routable replicas) at every change
+        send(ip, request, context_tokens) streams one completion; probe(ip, timeout_s) blocks to a first token."""
         self.slo, self.send, self.probe, self.poll_s, self.sink = slo, send, probe, poll_s, sink
-        self.rng = random.Random(seed)
-        self.lock = threading.Lock()
-        self.replicas, self.in_flight, self.added_s = {}, {}, {}
-        self.requests = []
+        self.capacity_rps, self.sizes = capacity_rps, [(0.0, 0)]  # sizes: (monotonic s, routable replicas)
+        self.rng, self.lock = random.Random(seed), threading.Lock()
+        self.replicas, self.in_flight, self.added_s, self.requests = {}, {}, {}, []
         self.ended_s = None  # when the schedule ran out; later time is not under load
 
-    # Called by the lending back end.
     def add(self, name, ip):
         with self.lock:
             self.replicas[name], self.added_s[name] = ip, time.monotonic()
@@ -64,7 +52,6 @@ class Gateway:
             time.sleep(self.poll_s)
 
     def first_token(self, ip, deadline):
-        """A direct request to a replica that is not routed yet."""
         remaining = deadline - time.monotonic()
         if remaining <= 0:
             raise StepTimeout("no time left to probe the replica")
@@ -75,9 +62,8 @@ class Gateway:
         resume_s = self.added_s[name]
         while True:
             with self.lock:  # only the requests sent since the first candidate still open
-                first = bisect.bisect_left(self.requests, resume_s, key=lambda r: r.send_s)
-                recent = self.requests[first:]
-            covered_s = time.monotonic() if self.ended_s is None else self.ended_s
+                recent = self.requests[bisect.bisect_left(self.requests, resume_s, key=lambda r: r.send_s) :]
+                covered_s = time.monotonic() if self.ended_s is None else self.ended_s
             start_s, resume_s = slo_module.recall_endpoint(
                 recent, self.slo, name, resume_s, covered_s, self.servable_without_one, interval_s
             )
@@ -87,23 +73,23 @@ class Gateway:
                 raise StepTimeout(f"no qualifying interval for {name} by the deadline")
             time.sleep(self.poll_s)
 
-    # The load loop.
-    def _route(self):
+    def _admit(self, output_tokens):
+        """Route, stamp and record a request in one step under the lock, so a
+        recall poll never sees a coverage time newer than its request list."""
         with self.lock:
-            if not self.replicas:
-                return None, None
-            name = min(self.replicas, key=lambda n: (self.in_flight[n], self.rng.random()))
-            self.in_flight[name] += 1
-            return name, self.replicas[name]
+            name = None
+            if self.replicas:
+                name = min(self.replicas, key=lambda n: (self.in_flight[n], self.rng.random()))
+                self.in_flight[name] += 1
+            request = slo_module.Request(time.monotonic(), name, output_tokens)
+            self.requests.append(request)
+            return request, name, self.replicas.get(name)
 
     async def _one(self, context_tokens, output_tokens):
-        name, ip = self._route()
-        request = slo_module.Request(time.monotonic(), name, output_tokens)
-        with self.lock:
-            self.requests.append(request)
+        request, name, ip = self._admit(output_tokens)
         try:
             if name is not None:
-                await self.send(ip, request, prompt(self.rng, context_tokens))
+                await self.send(ip, request, context_tokens)
         except Exception:  # noqa: BLE001 - a failed request is a recorded miss
             request.ok = False
         finally:
@@ -122,5 +108,6 @@ class Gateway:
             if delay > 0:
                 await asyncio.sleep(delay)
             tasks.append(asyncio.create_task(self._one(context_tokens, output_tokens)))
-        self.ended_s = time.monotonic()
+        with self.lock:
+            self.ended_s = time.monotonic()
         await asyncio.gather(*tasks)
