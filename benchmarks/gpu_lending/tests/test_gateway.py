@@ -91,3 +91,14 @@ def test_probe_gets_the_time_left_and_refuses_a_passed_deadline():
     assert given[0][0] == "10.0.0.1" and 4 < given[0][1] <= 5
     with pytest.raises(StepTimeout):
         gateway.first_token("10.0.0.1", time.monotonic() - 1)
+
+
+def test_endpoint_needs_load_to_cover_the_interval():
+    gateway = Gateway(SLO, sender(service_s=0.0), poll_s=0.01)
+    gateway.add("a", "10.0.0.1")
+    asyncio.run(gateway.run([(0.0, 10, 1), (0.05, 10, 1)]))
+    # The schedule ended after 0.05 s, so no 30 s interval was ever under load.
+    with pytest.raises(StepTimeout):
+        gateway.recall_endpoint("a", time.monotonic() + 0.05)
+    gateway.ended_s = gateway.requests[0].send_s + 30.0
+    assert gateway.recall_endpoint("a", time.monotonic() + 0.05) == int(gateway.requests[0].send_s * 1e9)
