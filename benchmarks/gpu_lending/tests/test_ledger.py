@@ -73,9 +73,9 @@ def test_ledger_dir_reads_by_pod_name_and_times_out_without_a_token(tmp_path):
 def test_borrower_pod_runs_the_rollout_script_with_its_ledger():
     pod = pods.serving_pod(
         "slot0-borrow-1", "ns", role="borrower", model_path="/hf-cache/m", script="rollout_app.py",
-        env_extra={"LEDGER_PATH": "/hf-cache/ledger/slot0-borrow-1.jsonl", "ROLLOUT_CONCURRENCY": 32},
+        env_extra={"LEDGER_DIR": "/hf-cache/ledger", "ROLLOUT_CONCURRENCY": 32},
     )  # fmt: skip
     container = pod["spec"]["containers"][0]
     assert container["command"] == ["python3", "/snapshot-app/rollout_app.py"]
     env = {e["name"]: e["value"] for e in container["env"]}
-    assert env["LEDGER_PATH"].endswith("slot0-borrow-1.jsonl") and env["ROLLOUT_CONCURRENCY"] == "32"
+    assert env["LEDGER_DIR"] == "/hf-cache/ledger" and env["ROLLOUT_CONCURRENCY"] == "32"
