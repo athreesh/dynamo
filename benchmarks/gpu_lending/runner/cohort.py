@@ -79,6 +79,28 @@ def recover(backend, timeout_s, clock=time):
     return True
 
 
+def check_start(out_dir, settings, ready_pods):
+    """Refuse to start or resume unless the pool and settings are the cohort's own.
+
+    settings must include pool_size. The first start records them; a resume
+    with different settings, or with fewer replicas ready (for example after
+    a failed recovery), would mix recalls measured under different conditions.
+    """
+    if ready_pods != settings["pool_size"]:
+        raise RuntimeError(f"{ready_pods} serving replicas are ready; the cohort needs {settings['pool_size']}")
+    path = f"{out_dir}/settings.json"
+    try:
+        with open(path) as stream:
+            recorded = json.load(stream)
+    except FileNotFoundError:
+        with open(path, "w") as stream:
+            json.dump(settings, stream, sort_keys=True)
+        return
+    if recorded != settings:
+        changed = sorted(k for k in set(recorded) | set(settings) if recorded.get(k) != settings.get(k))
+        raise RuntimeError(f"settings differ from the recorded cohort in {changed}")
+
+
 def completed(path):
     try:
         with open(path) as stream:
@@ -155,7 +177,7 @@ def main(argv=None):
     from ..load.slo import Slo
 
     p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument("--config", required=True, help="JSON: kubeconfigs, namespaces, slo, capacity_rps, serving, borrower")
+    p.add_argument("--config", required=True, help="JSON: kubeconfigs, namespaces, pool_size, slo, capacity_rps, serving, borrower")
     p.add_argument("--out", required=True, help="directory for cycles.jsonl and requests.jsonl")
     p.add_argument("--cycles", type=int, required=True)
     p.add_argument("--lease-s", type=float, default=180.0)
@@ -186,6 +208,8 @@ def main(argv=None):
             gateway = Gateway(Slo(**c["slo"]), client.sender(session, a.seed), capacity_rps=capacity,
                               probe=client.http_probe, seed=a.seed, sink=sink)  # fmt: skip
             pods = json.loads(kube.kubectl("get", "pods", "-l", "role=serving", "-o", "json"))["items"]
+            ready = sum(kube.is_ready(pod["metadata"]["name"]) for pod in pods)
+            check_start(a.out, {**c, "low": a.low, "high": a.high, "lease_s": a.lease_s, "seed": a.seed}, ready)
             backends = []
             for number, pod in enumerate(sorted(pods, key=lambda x: x["metadata"]["name"])):
                 backend = CohortBackend(
