@@ -48,12 +48,14 @@ def window(requests, start_s, end_s):
     return [r for r in requests if start_s <= r.send_s < end_s]
 
 
-def recall_endpoint(requests, slo, replica, not_before_s, covered_s, interval_s=30.0):
+def recall_endpoint(requests, slo, replica, not_before_s, covered_s, min_requests, interval_s=30.0):
     """Start of the first interval in which the returned replica did its job.
 
-    An interval qualifies when it opens with a request routed to the replica
-    (so load needed it), every request routed to it in the interval succeeded
-    within the SLO, and the whole pool reached the SLO target. covered_s is
+    An interval qualifies when it opens with a request routed to the replica,
+    it holds more than min_requests requests (the most the pool could serve
+    within the SLO without that replica, from calibration, so the load needed
+    it), every request routed to the replica met the SLO, and the whole pool
+    reached the SLO target. A quiet interval never qualifies. covered_s is
     how far the load has run: an interval is judged only once it has fully
     elapsed under load, so a request not yet sent can still disqualify it.
     Returns (start_s, None) for the first qualifying interval, (None,
@@ -70,6 +72,6 @@ def recall_endpoint(requests, slo, replica, not_before_s, covered_s, interval_s=
             continue  # already disqualified, whatever is still in flight
         if candidate.send_s + interval_s > covered_s or not all(r.done for r in inside):
             return None, "pending"
-        if attainment(inside, slo) >= slo.target:
+        if len(inside) > min_requests and attainment(inside, slo) >= slo.target:
             return candidate.send_s, None
     return None, "none"
