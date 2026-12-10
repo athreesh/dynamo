@@ -34,9 +34,14 @@ cd "$OUT/refit"
 W=$("${R[@]}" cut "$DGD" --minutes "$mins" 2> cut.err | tail -1) || { log "ARM FAILED: cut ($(tail -1 cut.err))"; exit 1; }
 log "window $W ($mins min)"
 NAME="$DGD-refit"
-# The search file may be another model's (a shared example): score the arm's MODEL, and drop the
-# example's engine context_length, as model_check request does (the model's own limit applies).
-python3 -c 'import sys, yaml; s = yaml.safe_load(open(sys.argv[1])); s["spec"]["model"]["name"] = sys.argv[2]; s["spec"].get("aisim", {}).get("inputOverrides", {}).get("engine", {}).pop("context_length", None); print(yaml.safe_dump(s))' \
+# The search file may be another model's (a shared example): score the arm's MODEL, and only then drop
+# the example's engine context_length (it belongs to the other model); a matching file keeps its cap.
+python3 -c 'import sys, yaml
+s = yaml.safe_load(open(sys.argv[1]))
+if s["spec"]["model"]["name"] != sys.argv[2]:
+    s["spec"]["model"]["name"] = sys.argv[2]
+    s["spec"].get("aisim", {}).get("inputOverrides", {}).get("engine", {}).pop("context_length", None)
+print(yaml.safe_dump(s))' \
   "$SEARCH" "$MODEL" > search.yaml
 "${R[@]}" request "$DGD" search.yaml --window "$W" --name "$NAME" --planner "$PLANNER" \
   ${THETA:+--rope-theta "$THETA"} > refit.yaml || { log "ARM FAILED: request"; exit 1; }
