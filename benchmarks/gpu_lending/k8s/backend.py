@@ -21,7 +21,7 @@ class KubeBackend:
     """One replica slot. gateway routes and judges serving traffic:
     remove(name), wait_drained(name, deadline), add(name, ip),
     first_token(ip, deadline), recall_endpoint(name, deadline) -> monotonic ns.
-    rollouts reads the borrower's ledger: first_token(lease, deadline) and
+    rollouts reads the borrower's ledger: first_token(lease, deadline, stop) and
     work(lease) -> BorrowerWork. host confirms device release on the node:
     host_pod_gone(virtual_uid) and gpu_idle(gpu_uuid).
     """
@@ -104,8 +104,10 @@ class KubeBackend:
         self.borrower_gpu = self.kube.gpu_uuid(self.borrower_name)
         self.observed["borrower_gpu"] = self.borrower_gpu
 
+    interrupted = staticmethod(lambda: False)  # a caller may replace it to cut a borrower's start short
+
     def borrower_first_token(self, deadline):
-        self.rollouts.first_token(self.borrower_name, deadline)
+        self.rollouts.first_token(self.borrower_name, deadline, self.interrupted)
 
     # Recall
     def stop_borrower(self, deadline):

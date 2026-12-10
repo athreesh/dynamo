@@ -95,8 +95,8 @@ class FakeRollouts:
     def __init__(self, kube):
         self.kube = kube
 
-    def first_token(self, lease, deadline):
-        pass
+    def first_token(self, lease, deadline, stop):
+        self.stop = stop
 
     def work(self, lease):
         if self.kube.pod(lease) is not None:
@@ -122,6 +122,7 @@ def test_clean_cycle_sequences_the_handoff(mechanism):
     backend, kube = make(clock, mechanism)
     result = run_cycle(backend, "c1", lease_s=120, clock=clock)
     assert result.outcome == s.OK and result.mechanism == mechanism
+    assert backend.rollouts.stop() is False  # the borrower wait gets the hook; by default nothing interrupts it
     assert kube.log == [
         ("apply", "slot0-serve-0"), ("delete", "slot0-serve-0"), ("apply", "slot0-t-borrow-1"),
         ("delete", "slot0-t-borrow-1"), ("apply", "slot0-t-serve-1"),
