@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 import json
+import sys
 import types
 
 import pytest
@@ -173,6 +174,7 @@ def test_read_schedule(tmp_path):
     assert windows.read_schedule(path) == [(0.25, 928, 41), (1.5, 3830, 342)]
 
 
-def test_a_repeated_launch_cannot_reuse_an_output_directory(tmp_path):
+def test_a_repeated_launch_cannot_reuse_an_output_directory(tmp_path, monkeypatch):
+    monkeypatch.setitem(sys.modules, "aiohttp", types.SimpleNamespace())
     with pytest.raises(FileExistsError):
         windows.main(["--config", "c", "--schedule", "s", "--arm", "control", "--out", str(tmp_path)])
