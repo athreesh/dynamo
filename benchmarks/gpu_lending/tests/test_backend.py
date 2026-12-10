@@ -104,13 +104,13 @@ class FakeRollouts:
         return s.BorrowerWork(4, 4000, 250)
 
 
-def make(clock, mechanism=SNAPSHOT_RESTORE, **kube_args):
+def make(clock, mechanism=SNAPSHOT_RESTORE, run_id="t", **kube_args):
     kube = FakeKube(clock, **kube_args)
     kube.create({"metadata": {"name": "slot0-serve-0", "labels": {"role": "serving"}}})
     serving = {"restore_from": "snap"} if mechanism == SNAPSHOT_RESTORE else {"model_path": "/m"}
     backend = KubeBackend(
         kube, FakeGateway(clock), FakeRollouts(kube), kube, slot="slot0", mechanism=mechanism,
-        serving=serving, borrower={"model_path": "/b"}, clock=clock,
+        serving=serving, borrower={"model_path": "/b"}, run_id=run_id, clock=clock,
     )  # fmt: skip
     backend.adopt("slot0-serve-0")
     return backend, kube
@@ -123,16 +123,16 @@ def test_clean_cycle_sequences_the_handoff(mechanism):
     result = run_cycle(backend, "c1", lease_s=120, clock=clock)
     assert result.outcome == s.OK and result.mechanism == mechanism
     assert kube.log == [
-        ("apply", "slot0-serve-0"), ("delete", "slot0-serve-0"), ("apply", "slot0-borrow-1"),
-        ("delete", "slot0-borrow-1"), ("apply", "slot0-serve-1"),
+        ("apply", "slot0-serve-0"), ("delete", "slot0-serve-0"), ("apply", "slot0-t-borrow-1"),
+        ("delete", "slot0-t-borrow-1"), ("apply", "slot0-t-serve-1"),
     ]  # fmt: skip
-    assert result.work.tokens_completed == 4000 and backend.gateway.routed == {"slot0-serve-1"}
+    assert result.work.tokens_completed == 4000 and backend.gateway.routed == {"slot0-t-serve-1"}
     assert result.recall_seconds == pytest.approx(2.0 + 20.0 + 0.5, abs=0.5)
-    assert {"slot0-borrow-1", "slot0-serve-1", "borrower_kubelet_released_ns"} <= set(result.identity)
+    assert {"slot0-t-borrow-1", "slot0-t-serve-1", "borrower_kubelet_released_ns"} <= set(result.identity)
     gpus = {k: result.identity[k] for k in ("serving_gpu_before", "borrower_gpu", "serving_gpu_after")}
     assert gpus == {"serving_gpu_before": "GPU-0", "borrower_gpu": "GPU-b", "serving_gpu_after": "GPU-0"}
     assert result.work.trajectories_completed == 4  # read after the borrower exited, not at the delete
-    restored = kube.pods["slot0-serve-1"]["m"]["metadata"].get("annotations")
+    restored = kube.pods["slot0-t-serve-1"]["m"]["metadata"].get("annotations")
     assert (restored is not None) == (mechanism == SNAPSHOT_RESTORE)
 
 
@@ -141,7 +141,7 @@ def test_slow_serving_start_is_a_timeout_and_slot_can_cycle_again():
     backend, kube = make(clock, ready_s=100.0)
     result = run_cycle(backend, "c1", lease_s=60, lend_timeout_s=900, recall_timeout_s=60, clock=clock)
     assert result.outcome == s.TIMEOUT and result.failed_phase == s.ENGINE_READY
-    assert backend.serving_name == "slot0-serve-1" and backend.borrower_name is None
+    assert backend.serving_name == "slot0-t-serve-1" and backend.borrower_name is None
 
 
 def test_borrower_that_never_starts_is_cleaned_up():
@@ -149,7 +149,7 @@ def test_borrower_that_never_starts_is_cleaned_up():
     backend, kube = make(clock, stuck={"borrower"})
     result = run_cycle(backend, "c1", lease_s=60, lend_timeout_s=30, clock=clock)
     assert result.outcome == s.TIMEOUT and result.failed_phase == s.BORROWER_STARTED
-    assert kube.log[-1] == ("delete", "slot0-borrow-1") and result.cleanup_error is None
+    assert kube.log[-1] == ("delete", "slot0-t-borrow-1") and result.cleanup_error is None
 
 
 def test_failed_borrower_create_leaves_nothing_to_delete():
@@ -189,7 +189,7 @@ def test_second_cycle_on_a_slot_records_only_its_own_pods():
     second = run_cycle(backend, "c2", lease_s=60, clock=clock)
     assert second.outcome == s.OK
     pods_seen = {k for k in second.identity if k.startswith("slot0-")}
-    assert pods_seen == {"slot0-serve-1", "slot0-borrow-2", "slot0-serve-2"}
+    assert pods_seen == {"slot0-t-serve-1", "slot0-t-borrow-2", "slot0-t-serve-2"}
 
 
 def test_ledger_trouble_never_touches_the_recall():
@@ -202,9 +202,18 @@ def test_ledger_trouble_never_touches_the_recall():
 
     backend.rollouts.work = slow_then_broken
     result = run_cycle(backend, "c1", lease_s=60, recall_timeout_s=60, clock=clock)
-    assert result.outcome == s.OK and backend.gateway.routed == {"slot0-serve-1"}
+    assert result.outcome == s.OK and backend.gateway.routed == {"slot0-t-serve-1"}
     assert result.recall_seconds < 60 and result.work_error == "OSError: stale file handle"
     assert result.work == s.BorrowerWork()
+
+
+def test_a_later_back_end_on_the_same_slot_never_reuses_a_pod_name():
+    first, _ = make(Clock(), run_id=None)
+    second, _ = make(Clock(), run_id=None)
+    for backend in (first, second):
+        run_cycle(backend, "c1", lease_s=60, clock=backend.clock)
+    names = [{k for k in b.identity() if "borrow" in k and not k.startswith("borrower_")} for b in (first, second)]
+    assert len(names[0]) == len(names[1]) == 1 and names[0].isdisjoint(names[1])
 
 
 def test_mechanism_must_match_the_serving_spec():

@@ -9,6 +9,7 @@ the serving pod is created, so the pool never asks for more GPUs than it holds.
 """
 
 import time
+import uuid
 
 from ..cycle.machine import StepTimeout
 from . import pods
@@ -26,14 +27,18 @@ class KubeBackend:
     """
 
     def __init__(
-        self, kube, gateway, rollouts, host, *, slot, mechanism, serving, borrower, poll_s=0.25, clock=time
-    ):
+        self, kube, gateway, rollouts, host, *, slot, mechanism, serving, borrower, run_id=None, poll_s=0.25,
+        clock=time,
+    ):  # fmt: skip
         if mechanism not in (COLD_START, SNAPSHOT_RESTORE):
             raise ValueError(f"unknown mechanism {mechanism}")
         if (mechanism == SNAPSHOT_RESTORE) != bool(serving.get("restore_from")):
             raise ValueError("snapshot_restore needs restore_from; cold_start must not have it")
         self.kube, self.gateway, self.rollouts, self.host = kube, gateway, rollouts, host
-        self.slot, self.mechanism, self.serving, self.borrower = slot, mechanism, serving, borrower
+        # Pod names carry a token unique to this back end, so a pod, and the
+        # borrower ledger named after it, is never reused by a later run.
+        self.slot = f"{slot}-{uuid.uuid4().hex[:6] if run_id is None else run_id}"
+        self.mechanism, self.serving, self.borrower = mechanism, serving, borrower
         self.poll_s, self.clock = poll_s, clock
         self.generation = 0
         self.serving_name = self.serving_uid = self.borrower_name = self.borrower_uid = None
