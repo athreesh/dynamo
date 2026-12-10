@@ -79,3 +79,11 @@ def test_borrower_pod_runs_the_rollout_script_with_its_ledger():
     assert container["command"] == ["python3", "/snapshot-app/rollout_app.py"]
     env = {e["name"]: e["value"] for e in container["env"]}
     assert env["LEDGER_DIR"] == "/hf-cache/ledger" and env["ROLLOUT_CONCURRENCY"] == "32"
+
+
+def test_a_reused_slot_reads_only_its_own_lease(tmp_path):
+    ledgers = LedgerDir(tmp_path, clock=Clock())
+    ledgers.path("slot0-aaaaaa-borrow-1").write_text("\n".join(LEDGER))  # an earlier run's ledger
+    assert ledgers.work("slot0-bbbbbb-borrow-1").tokens_completed == 0
+    with pytest.raises(StepTimeout):
+        ledgers.first_token("slot0-bbbbbb-borrow-1", deadline=1.0)
