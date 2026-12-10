@@ -7,7 +7,6 @@ Times are seconds on one clock. A request belongs to the interval in which it
 was sent, so an interval can be judged only once its requests have finished.
 """
 
-import math
 from dataclasses import dataclass
 
 
@@ -74,20 +73,3 @@ def recall_endpoint(requests, slo, replica, not_before_s, covered_s, interval_s=
         if attainment(inside, slo) >= slo.target:
             return candidate.send_s, None
     return None, "none"
-
-
-def paired_loss_bound(control, treatment, confidence=0.95):
-    """One-sided upper bound on mean attainment lost (control - treatment).
-
-    Windows are paired; the bound is the Student-t upper limit on the mean
-    difference. With one pair there is no bound.
-    """
-    from scipy import stats
-
-    losses = [c - t for c, t in zip(control, treatment, strict=True)]
-    n = len(losses)
-    mean = sum(losses) / n
-    if n < 2:
-        return mean, math.inf
-    sd = math.sqrt(sum((x - mean) ** 2 for x in losses) / (n - 1))
-    return mean, mean + stats.t.ppf(confidence, n - 1) * sd / math.sqrt(n)
