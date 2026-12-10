@@ -1,6 +1,7 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
+import fcntl
 import json
 import types
 
@@ -127,7 +128,11 @@ def test_audit_stops_on_an_untracked_pod(tmp_path):
 
 
 def test_start_and_resume_need_the_full_pool_and_the_recorded_settings(tmp_path):
-    settings = {"pool_size": 8, "capacity_rps": 4.0, "high": 7.5, "concurrent": 1}
+    settings = {"pool_size": 8, "capacity_rps": 4.0, "high": 7.5, "concurrent": 1, "ledger_dir": str(tmp_path)}
+    with open(tmp_path / "pool.lock", "w") as other:  # another runner on this pool, writing elsewhere
+        fcntl.flock(other, fcntl.LOCK_EX)
+        with pytest.raises(BlockingIOError):
+            cohort.check_start(tmp_path / "elsewhere", settings, ready_pods=8)
     with pytest.raises(RuntimeError, match="7 serving replicas are ready; the cohort needs 8"):
         cohort.check_start(tmp_path, settings, ready_pods=7)
     assert not (tmp_path / "settings.json").exists()

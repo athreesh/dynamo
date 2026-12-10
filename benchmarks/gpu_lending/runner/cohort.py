@@ -6,10 +6,10 @@
 The load holds a rate the reduced pool can carry while GPUs are lent, and
 steps at each recall trigger to a rate that needs the whole pool, which is
 what makes a recall endpoint certifiable. Cycles rotate over the pool's
-slots. One JSON line is written per cycle, and one per recovery, so a
-stopped cohort resumes without repeating or losing an attempt.
+slots. One JSON line per cycle and per recovery lets a stopped cohort resume.
 """
 
+import fcntl
 import json
 import threading
 import time
@@ -19,6 +19,7 @@ from ..cycle.machine import run_cycle
 from ..k8s.backend import KubeBackend
 
 KILL_RESTORE = "kill_restore"  # delete the returning serving pod once, as a failed restore would
+_LOCKS = {}  # pool lock files held by this process
 
 
 class CohortBackend(KubeBackend):
@@ -46,8 +47,8 @@ class CohortBackend(KubeBackend):
 def audit(kube, backends):
     """Stop unless the labelled pods are exactly the ones the cohort tracks.
 
-    A create whose response was lost leaves a pod nobody tracks, holding a
-    GPU. Nothing is deleted here: the mismatch is reported and the run stops.
+    A create whose response was lost leaves an untracked pod holding a GPU.
+    Nothing is deleted here: the mismatch is reported and the run stops.
     """
     items = json.loads(kube.kubectl("get", "pods", "-l", "role in (serving,borrower)", "-o", "json"))["items"]
     found = {p["metadata"]["name"] for p in items}
@@ -82,10 +83,15 @@ def recover(backend, timeout_s, clock=time):
 def check_start(out_dir, settings, ready_pods):
     """Refuse to start or resume unless the pool and settings are the cohort's own.
 
-    settings must include pool_size. The first start records them; a resume
-    with different settings, or with fewer replicas ready (for example after
-    a failed recovery), would mix recalls measured under different conditions.
+    Takes the pool's lock first (the ledger directory is shared by every
+    runner of a pool, whatever its output directory). The first start
+    records the settings; a resume with different ones, or with fewer
+    replicas ready, would mix recalls measured under different conditions.
     """
+    path = f"{settings['ledger_dir']}/pool.lock"
+    if path not in _LOCKS:
+        fcntl.flock(lock := open(path, "w"), fcntl.LOCK_EX | fcntl.LOCK_NB)  # raises if another runner holds it
+        _LOCKS[path] = lock
     if ready_pods != settings["pool_size"]:
         raise RuntimeError(f"{ready_pods} serving replicas are ready; the cohort needs {settings['pool_size']}")
     path = f"{out_dir}/settings.json"
@@ -165,7 +171,6 @@ def main(argv=None):
     """In-cluster entry point: adopt the running serving pods and run a cohort."""
     import argparse
     import asyncio
-    import fcntl
 
     import aiohttp
 
@@ -199,16 +204,13 @@ def main(argv=None):
     capacity = c["capacity_rps"]
     load = RateBlock(lengths, a.high * capacity, seed=a.seed)
     requests = open(f"{a.out}/requests.jsonl", "a")
-    fcntl.flock(requests, fcntl.LOCK_EX | fcntl.LOCK_NB)  # one runner per cohort directory, or it raises
-
-    def sink(r):
-        requests.write(json.dumps(asdict(r)) + "\n")
 
     async def serve():
         timeout = aiohttp.ClientTimeout(total=900)
         async with aiohttp.ClientSession(timeout=timeout, connector=aiohttp.TCPConnector(limit=0)) as session:
             gateway = Gateway(Slo(**c["slo"]), client.sender(session, a.seed), capacity_rps=capacity,
-                              probe=client.http_probe, seed=a.seed, sink=sink)  # fmt: skip
+                              probe=client.http_probe, seed=a.seed,
+                              sink=lambda r: requests.write(json.dumps(asdict(r)) + "\n"))  # fmt: skip
             pods = json.loads(kube.kubectl("get", "pods", "-l", "role=serving", "-o", "json"))["items"]
             ready = sum(kube.is_ready(pod["metadata"]["name"]) for pod in pods)
             settings = {"low": a.low, "high": a.high, "lease_s": a.lease_s, "seed": a.seed,
