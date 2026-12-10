@@ -34,6 +34,10 @@ def test_failure_rate_passes_fails_or_straddles():
     assert t.failure_rate([cycle()] * 200)["verdict"] == t.INCONCLUSIVE  # too few to pass
     # One failure in 299: bounds 0.017% to 1.577% straddle 1%.
     assert t.failure_rate([cycle()] * 298 + [cycle(outcome=s.TIMEOUT)])["verdict"] == t.INCONCLUSIVE
+    # A lend that failed before any recall was triggered is not a recall attempt.
+    lend_failure = cycle(outcome=s.FAILED, triggered=False)
+    result = t.failure_rate([cycle()] * 299 + [lend_failure])
+    assert (result["triggered"], result["failures"], result["verdict"]) == (299, 0, t.PASS)
     # Eight failures in 299: the lower bound, 1.34%, excludes 1%.
     assert t.failure_rate([cycle()] * 291 + [cycle(outcome=s.FAILED)] * 8)["verdict"] == t.FAIL
 
