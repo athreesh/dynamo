@@ -22,6 +22,8 @@ def test_request_slo_covers_ttft_tpot_completeness_and_failure():
     assert not req(0, tpot=0.06).meets(SLO)
     assert not req(0, ok=False).meets(SLO)
     assert req(0, tokens=1, tpot=9).meets(SLO)  # one token has no inter-token time
+    stalled = req(0, tokens=3, tpot=0.1)  # 0.2 s for two tokens: over 50 ms each, within a 0.25 s allowance
+    assert not stalled.meets(SLO) and stalled.meets(Slo(2.0, 0.05, 0.99, slack_s=0.25))
     short = req(0)
     short.tokens = 50
     assert not short.meets(SLO)
