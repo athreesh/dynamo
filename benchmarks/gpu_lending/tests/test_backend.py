@@ -19,17 +19,21 @@ class FakeKube:
 
     namespace = "ns"
 
-    def __init__(self, clock, ready_s=20.0, gone_s=2.0, stuck=()):
+    def __init__(self, clock, ready_s=20.0, gone_s=2.0, stuck=(), fail_create=()):
         self.clock, self.ready_s, self.gone_s, self.stuck = clock, ready_s, gone_s, set(stuck)
+        self.fail_create = set(fail_create)
         self.pods, self.log, self.count = {}, [], 0
 
-    def apply(self, manifest):
+    def create(self, manifest):
         name = manifest["metadata"]["name"]
+        if manifest["metadata"]["labels"]["role"] in self.fail_create:
+            raise RuntimeError("create failed")
         gpus = sum(1 for p in self.pods.values() if p["gone_at"] is None)
         assert gpus == 0, f"{name} created while another pod still holds the GPU"
         self.count += 1
         self.pods[name] = {"uid": f"uid-{self.count}", "at": self.clock.now_ns, "gone_at": None, "m": manifest}
         self.log.append(("apply", name))
+        return self.pods[name]["uid"]
 
     def pod(self, name):
         pod = self.pods.get(name)
@@ -43,7 +47,7 @@ class FakeKube:
         return role not in self.stuck and self.clock.now_ns - self.pods[name]["at"] >= self.ready_s * 1e9
 
     def delete_pod(self, name, uid):
-        assert self.pods[name]["uid"] == uid
+        assert uid and self.pods[name]["uid"] == uid
         self.pods[name]["gone_at"] = self.clock.now_ns + int(self.gone_s * 1e9)
         self.log.append(("delete", name))
         return True
@@ -81,7 +85,7 @@ class FakeRollouts:
 
 def make(clock, mechanism=SNAPSHOT_RESTORE, **kube_args):
     kube = FakeKube(clock, **kube_args)
-    kube.apply({"metadata": {"name": "slot0-serve-0", "labels": {"role": "serving"}}})
+    kube.create({"metadata": {"name": "slot0-serve-0", "labels": {"role": "serving"}}})
     serving = {"restore_from": "snap"} if mechanism == SNAPSHOT_RESTORE else {"model_path": "/m"}
     backend = KubeBackend(
         kube, FakeGateway(clock), FakeRollouts(), slot="slot0", mechanism=mechanism,
@@ -122,6 +126,15 @@ def test_borrower_that_never_starts_is_cleaned_up():
     result = run_cycle(backend, "c1", lease_s=60, lend_timeout_s=30, clock=clock)
     assert result.outcome == s.TIMEOUT and result.failed_phase == s.BORROWER_STARTED
     assert kube.log[-1] == ("delete", "slot0-borrow-1") and result.cleanup_error is None
+
+
+def test_failed_borrower_create_leaves_nothing_to_delete():
+    clock = Clock()
+    backend, kube = make(clock, fail_create={"borrower"})
+    result = run_cycle(backend, "c1", lease_s=60, clock=clock)
+    assert result.outcome == s.FAILED and result.failed_phase == s.BORROWER_STARTED
+    assert backend.borrower_name is None and result.cleanup_error is None
+    assert [entry for entry in kube.log if entry[0] == "delete"] == [("delete", "slot0-serve-0")]
 
 
 def test_mechanism_must_match_the_serving_spec():

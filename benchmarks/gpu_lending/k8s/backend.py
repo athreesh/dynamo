@@ -52,10 +52,10 @@ class KubeBackend:
             self.clock.sleep(self.poll_s)
 
     def _start(self, name, spec, role):
-        self.kube.apply(pods.serving_pod(name, self.kube.namespace, role=role, **spec))
-        pod = self.kube.pod(name)
-        self.uids[name] = pod["metadata"]["uid"]
-        return self.uids[name]
+        """Create a pod and return its UID from the create response."""
+        uid = self.kube.create(pods.serving_pod(name, self.kube.namespace, role=role, **spec))
+        self.uids[name] = uid
+        return uid
 
     # Lend
     def drain_serving(self, deadline):
@@ -69,8 +69,9 @@ class KubeBackend:
 
     def start_borrower(self, deadline):
         self.generation += 1
-        self.borrower_name = f"{self.slot}-borrow-{self.generation}"
-        self.borrower_uid = self._start(self.borrower_name, self.borrower, "borrower")
+        name = f"{self.slot}-borrow-{self.generation}"
+        self.borrower_uid = self._start(name, self.borrower, "borrower")
+        self.borrower_name = name  # set only once the UID is known
         self._until(lambda: self.kube.is_ready(self.borrower_name), deadline, "borrower readiness")
 
     def borrower_first_token(self, deadline):
@@ -86,8 +87,9 @@ class KubeBackend:
         self.borrower_name = self.borrower_uid = None
 
     def start_serving(self, deadline):
-        self.serving_name = f"{self.slot}-serve-{self.generation}"
-        self.serving_uid = self._start(self.serving_name, self.serving, "serving")
+        name = f"{self.slot}-serve-{self.generation}"
+        self.serving_uid = self._start(name, self.serving, "serving")
+        self.serving_name = name
 
     def wait_engine_ready(self, deadline):
         self._until(lambda: self.kube.is_ready(self.serving_name), deadline, "serving readiness")
