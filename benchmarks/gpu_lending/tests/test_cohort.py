@@ -22,6 +22,8 @@ class SlotKube(FakeKube):
         return self.pod(name) is not None and super().is_ready(name)
 
     def delete_pod(self, name, uid):
+        if self.pod(name) is None:
+            return False  # like the real wrapper: deleting an absent pod is not an error
         super().delete_pod(name, uid)
         self.pods[name]["gone_at"] = self.clock.now_ns  # gone at once, to keep the fault test simple
         self.deleted_at[uid] = self.clock.now_ns - int(1e12)
@@ -100,6 +102,19 @@ def test_a_failed_recovery_keeps_the_attempt_on_record_and_resume_does_not_repea
     assert [r["cycle"]["outcome"] for r in read(out)] == [s.TIMEOUT]  # the failed recall is on disk
     assert read(out, "recovery")[0]["recovery"]["error"] == "OSError: node gone"
     assert cohort.completed(out) == {"c0000"}  # a resume starts at c0001 and cannot replace it
+
+
+def test_recovery_creates_nothing_while_a_timed_out_borrower_still_holds_the_gpu(tmp_path):
+    clock, load = Clock(), types.SimpleNamespace(rate_rps=0.0)
+    backend, out = slot(clock, load, 0), tmp_path / "cycles.jsonl"
+    backend.host = types.SimpleNamespace(host_pod_gone=lambda uid: True, gpu_idle=lambda gpu: gpu != "GPU-b")
+    args = dict(cycles=2, lease_s=60, clock=clock, cycle_clock=clock, recall_timeout_s=60, recover_timeout_s=120)
+    with pytest.raises(RuntimeError, match="could not be recovered: StepTimeout"):
+        cohort.run_cohort([backend], backend.kube, out, **args)
+    cycle = read(out)[0]["cycle"]
+    assert (cycle["outcome"], cycle["failed_phase"]) == (s.TIMEOUT, s.DEVICE_RELEASED)
+    assert not any("serve-1" in name for _, name in backend.kube.log)  # no serving pod was created
+    assert backend.unreleased is not None and backend.unreleased[2] == "GPU-b"
 
 
 def test_audit_stops_on_an_untracked_pod(tmp_path):

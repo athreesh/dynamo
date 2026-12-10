@@ -61,6 +61,7 @@ def recover(backend, timeout_s, clock=time):
     if backend.serving_name in backend.gateway.replicas:
         return False
     deadline = clock.monotonic() + timeout_s
+    backend.confirm_released(deadline)  # a borrower removed by cleanup must be gone before anything is created
     if backend.serving_name is not None and backend.kube.pod(backend.serving_name) is not None:
         try:
             backend.wait_engine_ready(deadline)
