@@ -73,8 +73,9 @@ class LedgerDir:
         path = self.path(lease)
         return parse(path.read_text().splitlines()) if path.exists() else Lease(BorrowerWork())
 
-    def first_token(self, lease, deadline):
-        while self.lease(lease).first_token_ns is None:
+    def first_token(self, lease, deadline, stop=lambda: False):
+        """Wait for the borrower's first token; stop() turning true ends the wait early (a recall)."""
+        while self.lease(lease).first_token_ns is None and not stop():
             if self.clock.monotonic() >= deadline:
                 raise StepTimeout("borrower produced no token by the deadline")
             self.clock.sleep(self.poll_s)

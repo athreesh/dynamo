@@ -65,6 +65,7 @@ def test_ledger_dir_reads_by_pod_name_and_times_out_without_a_token(tmp_path):
     ledgers.path("slot0-borrow-1").write_text("\n".join(LEDGER[:2]))
     with pytest.raises(StepTimeout):
         ledgers.first_token("slot0-borrow-1", deadline=5.0)
+    ledgers.first_token("slot0-borrow-1", deadline=5.0, stop=lambda: True)  # a recall ends the wait without a token
     ledgers.path("slot0-borrow-1").write_text("\n".join(LEDGER))
     ledgers.first_token("slot0-borrow-1", deadline=5.0)
     assert ledgers.work("slot0-borrow-1").trajectories_completed == 2
