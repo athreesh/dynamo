@@ -209,7 +209,9 @@ def main(argv=None):
                               probe=client.http_probe, seed=a.seed, sink=sink)  # fmt: skip
             pods = json.loads(kube.kubectl("get", "pods", "-l", "role=serving", "-o", "json"))["items"]
             ready = sum(kube.is_ready(pod["metadata"]["name"]) for pod in pods)
-            check_start(a.out, {**c, "low": a.low, "high": a.high, "lease_s": a.lease_s, "seed": a.seed}, ready)
+            settings = {"low": a.low, "high": a.high, "lease_s": a.lease_s, "seed": a.seed,
+                        "concurrent": a.concurrent, "prefix": a.prefix}  # fmt: skip
+            check_start(a.out, {**c, **settings}, ready)
             backends = []
             for number, pod in enumerate(sorted(pods, key=lambda x: x["metadata"]["name"])):
                 backend = CohortBackend(

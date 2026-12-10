@@ -127,7 +127,7 @@ def test_audit_stops_on_an_untracked_pod(tmp_path):
 
 
 def test_start_and_resume_need_the_full_pool_and_the_recorded_settings(tmp_path):
-    settings = {"pool_size": 8, "capacity_rps": 4.0, "high": 7.5}
+    settings = {"pool_size": 8, "capacity_rps": 4.0, "high": 7.5, "concurrent": 1}
     with pytest.raises(RuntimeError, match="7 serving replicas are ready; the cohort needs 8"):
         cohort.check_start(tmp_path, settings, ready_pods=7)
     assert not (tmp_path / "settings.json").exists()
@@ -137,3 +137,5 @@ def test_start_and_resume_need_the_full_pool_and_the_recorded_settings(tmp_path)
         cohort.check_start(tmp_path, settings, ready_pods=7)
     with pytest.raises(RuntimeError, match="settings differ from the recorded cohort in .'high'."):
         cohort.check_start(tmp_path, {**settings, "high": 7.25}, ready_pods=8)
+    with pytest.raises(RuntimeError, match="settings differ from the recorded cohort in .'concurrent'."):
+        cohort.check_start(tmp_path, {**settings, "concurrent": 2}, ready_pods=8)
