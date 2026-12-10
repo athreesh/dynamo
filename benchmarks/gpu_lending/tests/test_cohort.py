@@ -124,3 +124,16 @@ def test_audit_stops_on_an_untracked_pod(tmp_path):
     with pytest.raises(RuntimeError, match="untracked pods .'orphan-borrow-9'."):
         cohort.run_cohort([backend], backend.kube, tmp_path / "c.jsonl", cycles=1, lease_s=60, clock=clock, cycle_clock=clock)
     assert not (tmp_path / "c.jsonl").exists()
+
+
+def test_start_and_resume_need_the_full_pool_and_the_recorded_settings(tmp_path):
+    settings = {"pool_size": 8, "capacity_rps": 4.0, "high": 7.5}
+    with pytest.raises(RuntimeError, match="7 serving replicas are ready; the cohort needs 8"):
+        cohort.check_start(tmp_path, settings, ready_pods=7)
+    assert not (tmp_path / "settings.json").exists()
+    cohort.check_start(tmp_path, settings, ready_pods=8)  # first start records the settings
+    cohort.check_start(tmp_path, dict(settings), ready_pods=8)  # an identical resume is fine
+    with pytest.raises(RuntimeError, match="needs 8"):  # resume after a failed recovery left one slot empty
+        cohort.check_start(tmp_path, settings, ready_pods=7)
+    with pytest.raises(RuntimeError, match="settings differ from the recorded cohort in .'high'."):
+        cohort.check_start(tmp_path, {**settings, "high": 7.25}, ready_pods=8)
