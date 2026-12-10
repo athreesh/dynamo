@@ -8,14 +8,15 @@ rollout's does. Only a finished trajectory is useful work; one cut off by a
 recall is lost. Progress goes to an append-only ledger on a volume that
 outlives the pod, because the pod is deleted without warning on recall.
 
-argv[1]: JSON AsyncEngineArgs. Environment: LEDGER_PATH, ROLLOUT_CONCURRENCY,
-ROLLOUT_SEED.
+argv[1]: JSON AsyncEngineArgs. Environment: LEDGER_DIR (the ledger is
+<LEDGER_DIR>/<pod name>.jsonl), ROLLOUT_CONCURRENCY, ROLLOUT_SEED.
 """
 
 import asyncio
 import json
 import os
 import random
+import socket
 import sys
 import time
 from pathlib import Path
@@ -83,7 +84,7 @@ async def heartbeat(ledger):
 
 
 async def main():
-    ledger = Ledger(os.environ["LEDGER_PATH"])
+    ledger = Ledger(Path(os.environ["LEDGER_DIR"]) / f"{socket.gethostname()}.jsonl")
     ledger.write("process_start")
     args = AsyncEngineArgs(**json.loads(sys.argv[1]))
     engine = AsyncLLM.from_engine_args(args, usage_context=UsageContext.LLM_CLASS)
