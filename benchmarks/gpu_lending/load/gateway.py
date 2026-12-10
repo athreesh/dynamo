@@ -10,6 +10,7 @@ back end adds and removes replicas from another thread.
 """
 
 import asyncio
+import bisect
 import random
 import threading
 import time
@@ -71,12 +72,14 @@ class Gateway:
 
     def recall_endpoint(self, name, deadline, interval_s=30.0):
         """Monotonic ns at which the first qualifying interval began."""
+        resume_s = self.added_s[name]
         while True:
-            with self.lock:
-                snapshot = list(self.requests)
+            with self.lock:  # only the requests sent since the first candidate still open
+                first = bisect.bisect_left(self.requests, resume_s, key=lambda r: r.send_s)
+                recent = self.requests[first:]
             covered_s = time.monotonic() if self.ended_s is None else self.ended_s
-            start_s, _ = slo_module.recall_endpoint(
-                snapshot, self.slo, name, self.added_s[name], covered_s, self.servable_without_one, interval_s
+            start_s, resume_s = slo_module.recall_endpoint(
+                recent, self.slo, name, resume_s, covered_s, self.servable_without_one, interval_s
             )
             if start_s is not None:
                 return int(start_s * 1e9)
