@@ -4,8 +4,28 @@
 """HTTP client for the serving app's streaming completions route."""
 
 import json
+import random
 import time
 import urllib.request
+
+
+WORDS = "the of and to in is that for it as was with be by on not this are or from at which but have".split()
+
+
+def prompt(rng, tokens):
+    """A prompt of about tokens tokens: one common word each. The runbook
+    records the check of this against the served model's tokenizer."""
+    return " ".join(rng.choices(WORDS, k=max(1, tokens)))
+
+
+def sender(session, seed=0):
+    """The gateway's send(ip, request, context_tokens) over one HTTP session."""
+    rng = random.Random(seed)
+
+    async def send(ip, request, context_tokens):
+        await http_send(session, ip, request, prompt(rng, context_tokens))
+
+    return send
 
 
 async def http_send(session, ip, request, text):
