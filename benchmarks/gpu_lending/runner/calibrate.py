@@ -29,7 +29,6 @@ def main(argv=None):
     p.add_argument("--replicas", type=int, required=True)
     p.add_argument("--rates", required=True, help="pool req/s per step, comma separated")
     p.add_argument("--step-s", type=float, default=240.0)
-    p.add_argument("--warm-s", type=float, default=30.0, help="start of each step left out of the result")
     a = p.parse_args(argv)
     with open(a.config) as stream:
         c = json.load(stream)
@@ -50,7 +49,7 @@ def main(argv=None):
                 start = time.monotonic()
                 block = RateBlock(lengths, rate, seed=100 + number)
                 await gateway.run(itertools.takewhile(lambda arrival: arrival[0] < a.step_s, block))
-                measured = [r for r in gateway.requests if r.send_s - start >= a.warm_s]
+                measured = [r for r in gateway.requests if r.send_s - start >= 30.0]  # warm-up left out
                 for r in measured:
                     out.write(json.dumps({"rate": rate, "replicas": a.replicas, **asdict(r)}) + "\n")
                 out.flush()

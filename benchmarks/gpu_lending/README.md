@@ -47,11 +47,10 @@ virtual cluster), `lengths`, `capacity_rps`, `pool_size`, `slo`, `ledger_dir`, `
 3. Pilot, then the confirmation cohort (300 cycles or more, same command, new directory):
    `python -m benchmarks.gpu_lending.runner.cohort --config C --out DIR --cycles N --lease-s 60 --low 6 --high 8`.
    `--low` is the load, in replicas' worth, while a GPU is lent; `--high` must need the whole
-   pool. The same command with the same settings resumes an interrupted cohort.
-   Injected faults (`--inject '{"3": "kill_restore"}'`) go in a separate directory.
+   pool. The same command resumes an interrupted cohort. Injected faults (`--inject '{"3": "kill_restore"}'`) go in a separate directory.
 4. For each window run both arms, each in a new directory, on the same schedule:
    `python -m benchmarks.gpu_lending.runner.windows --config C --schedule window1.csv --arm lending --out DIR`
-   and `--arm control`. An interrupted window is discarded and rerun in full.
+   and `--arm control`. Only a window that ends cleanly counts; rerun the others in full and report them.
 5. Build the readout from the raw files:
    `python -m benchmarks.gpu_lending.report.build --cohort DIR --pair LEND1,CTRL1 ... --ledgers LEDGERS --slo '{...}'`.
 
@@ -60,4 +59,3 @@ virtual cluster), `lengths`, `capacity_rps`, `pool_size`, `slo`, `ledger_dir`, `
 - A pod is deleted only by UID, and the next pod is created only after the old one is gone
   in the namespace, gone on the node, and NVML shows its GPU idle.
 - One runner per pool at a time, and a window never appends to an earlier attempt.
-- A cohort stops if a slot cannot be recovered or it finds a pod it does not track, which holds a GPU.

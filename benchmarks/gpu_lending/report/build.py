@@ -70,6 +70,8 @@ def summarize(cohort_dir, pairs, ledger_dir, slo, reserved_gpus, window_s):
     cohort = [c for c, _ in natural]
     control, treatment, productive, windows = [], [], 0.0, []
     for lending_dir, control_dir in pairs:
+        if not all((Path(arm) / "complete").exists() for arm in (lending_dir, control_dir)):
+            continue  # an arm that failed or was cut short is not an observation
         on, on_n = window_attainment(lending_dir, slo)
         off, off_n = window_attainment(control_dir, slo)
         seconds = sum(lease.productive_seconds for lease in leases(load_cycles(lending_dir)[0], ledgers))
@@ -81,9 +83,9 @@ def summarize(cohort_dir, pairs, ledger_dir, slo, reserved_gpus, window_s):
     tests = {
         "recall_within_60s": t.recall_within(cohort),
         "failure_rate": t.failure_rate(cohort),
-        "attainment_loss": t.attainment_loss(control, treatment) if pairs else {"verdict": t.INCONCLUSIVE, "pairs": 0},
-        "harvest": t.harvest(productive, reserved_gpus * window_s * len(pairs)) if len(pairs) >= 5
-        else {"verdict": t.INCONCLUSIVE, "pairs": len(pairs)},  # no window verdict before all five pairs
+        "attainment_loss": t.attainment_loss(control, treatment) if windows else {"verdict": t.INCONCLUSIVE, "pairs": 0},
+        "harvest": t.harvest(productive, reserved_gpus * window_s * len(windows)) if len(windows) >= 5
+        else {"verdict": t.INCONCLUSIVE, "pairs": len(windows)},  # no window verdict before five finished pairs
     }
     return {
         "verdict": t.overall([test["verdict"] for test in tests.values()]),

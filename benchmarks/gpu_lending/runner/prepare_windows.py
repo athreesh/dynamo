@@ -24,7 +24,6 @@ def main(argv=None):
     p.add_argument("--capacity-rps", type=float, required=True, help="calibrated req/s per replica")
     p.add_argument("--service", type=float, nargs=2, required=True, help="seconds = A + B x output tokens, at capacity")
     p.add_argument("--replicas", type=int, default=8)
-    p.add_argument("--headroom", type=float, default=0.2)
     p.add_argument("--seed", type=int, default=7)
     p.add_argument("--starts-h", type=float, nargs="+", default=[24, 53, 82, 111, 140], help="hours after day 0, 00:00 UTC")
     a = p.parse_args(argv)
@@ -35,7 +34,7 @@ def main(argv=None):
     out, context = frame["GeneratedTokens"].to_numpy(), frame["ContextTokens"].to_numpy()
     service = a.service[0] + a.service[1] * out
     draws = np.random.default_rng(a.seed).random(len(t))
-    target = a.replicas / (1 + a.headroom) * a.capacity_rps * service.mean()
+    target = a.replicas / 1.2 * a.capacity_rps * service.mean()
     low, high = 0.0, 1.0
     for _ in range(30):
         middle = (low + high) / 2

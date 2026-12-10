@@ -28,6 +28,7 @@ def write(directory, cycles=(), requests=()):
     lines = [json.dumps(c) for c in cycles] + [json.dumps({"recovery": {"acted": False}})]
     (directory / "cycles.jsonl").write_text("\n".join(lines) + "\n")
     (directory / "requests.jsonl").write_text("".join(json.dumps(asdict(r)) + "\n" for r in requests))
+    (directory / "complete").touch()
 
 
 def requests(count, misses):
@@ -70,6 +71,9 @@ def test_readout_is_recomputed_from_raw_files(tmp_path):
         build.summarize(tmp_path / "cohort", pairs[:1] * 5, tmp_path / "ledgers", SLO, reserved_gpus=8, window_s=40.0)
     one = build.summarize(tmp_path / "cohort", pairs[:1], tmp_path / "ledgers", SLO, reserved_gpus=8, window_s=400.0)
     assert one["tests"]["harvest"] == {"verdict": "inconclusive", "pairs": 1} and one["verdict"] == "inconclusive"
+    (pairs[4][1] / "complete").unlink()  # the fifth control arm did not finish
+    four = build.summarize(tmp_path / "cohort", pairs, tmp_path / "ledgers", SLO, reserved_gpus=8, window_s=40.0)
+    assert four["tests"]["harvest"]["pairs"] == 4 and len(four["windows"]) == 4 and four["verdict"] == "inconclusive"
 
 
 def test_missing_windows_leave_the_readout_inconclusive(tmp_path):
