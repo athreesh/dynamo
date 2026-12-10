@@ -57,7 +57,9 @@ def http_probe(ip, timeout_s):
 
 
 class Gateway:
-    def __init__(self, slo, send, *, probe=http_probe, seed=0, poll_s=0.25, sink=None):
+    def __init__(self, slo, send, *, capacity_rps, probe=http_probe, seed=0, poll_s=0.25, sink=None):
+        """capacity_rps: calibrated requests per second one replica serves within the SLO."""
+        self.capacity_rps = capacity_rps
         self.slo, self.send, self.probe, self.poll_s, self.sink = slo, send, probe, poll_s, sink
         self.rng = random.Random(seed)
         self.lock = threading.Lock()
@@ -88,13 +90,17 @@ class Gateway:
             raise StepTimeout("no time left to probe the replica")
         self.probe(ip, remaining)
 
-    def recall_endpoint(self, name, deadline):
+    def recall_endpoint(self, name, deadline, interval_s=30.0):
         """Monotonic ns at which the first qualifying interval began."""
         while True:
             with self.lock:
                 snapshot = list(self.requests)
             covered_s = time.monotonic() if self.ended_s is None else self.ended_s
-            start_s, _ = slo_module.recall_endpoint(snapshot, self.slo, name, self.added_s[name], covered_s)
+            # Demand the pool could have carried without this replica over one interval.
+            without = (len(self.replicas) - 1) * self.capacity_rps * interval_s
+            start_s, _ = slo_module.recall_endpoint(
+                snapshot, self.slo, name, self.added_s[name], covered_s, without, interval_s
+            )
             if start_s is not None:
                 return int(start_s * 1e9)
             if time.monotonic() >= deadline:
