@@ -94,6 +94,7 @@ func TestRolloutPacingFloor(t *testing.T) {
 		rolloutAge  time.Duration
 		base        string // static maxUnavailable; "2" when empty
 		fallback    string // post-deadline maxUnavailable annotation
+		replicas    int32  // desired replicas; 8 when zero
 		old, oldOK  int32
 		new, newOK  int32
 		expectOld   int32
@@ -140,6 +141,21 @@ func TestRolloutPacingFloor(t *testing.T) {
 			old: 10, oldOK: 10, expectOld: 7, expectNew: 0, expectedWhy: rolloutPacingDeadlinePassed, limited: true,
 		},
 		{
+			name: "past the deadline an explicit fallback of 0 keeps holding", optIn: true, decision: &valid,
+			rolloutAge: 2 * time.Hour, base: "100%", fallback: "0",
+			old: 10, oldOK: 10, expectOld: 8, expectNew: 0, expectedWhy: rolloutPacingDeadlinePassed, limited: true,
+		},
+		{
+			name: "past the deadline 3 replicas with a pending surge pod still free one slot", optIn: true, decision: &valid,
+			rolloutAge: 2 * time.Hour, base: "100%", replicas: 3,
+			old: 3, oldOK: 3, new: 1, expectOld: 2, expectNew: 1, expectedWhy: rolloutPacingDeadlinePassed, limited: true,
+		},
+		{
+			name: "past the deadline a single replica is replaced", optIn: true, decision: &valid,
+			rolloutAge: 2 * time.Hour, base: "100%", replicas: 1,
+			old: 1, oldOK: 1, new: 1, expectOld: 0, expectNew: 1, expectedWhy: rolloutPacingDeadlinePassed,
+		},
+		{
 			name: "past the deadline a base stricter than the fallback keeps its own floor", optIn: true, decision: &valid,
 			rolloutAge: 2 * time.Hour, base: "1",
 			old: 10, oldOK: 10, expectOld: 7, expectNew: 0, expectedWhy: rolloutPacingDeadlinePassed,
@@ -148,12 +164,12 @@ func TestRolloutPacingFloor(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			t.Log("Build a DGD rolling 8 worker replicas with the static maxUnavailable")
+			t.Log("Build a DGD rolling the worker replicas with the static maxUnavailable")
 			base := cmp.Or(tt.base, "2")
 			dgd := createTestDGD("paced", map[string]*nvidiacomv1alpha1.DynamoComponentDeploymentSharedSpec{
 				"worker": {
 					ComponentType: consts.ComponentTypeWorker,
-					Replicas:      new(int32(8)),
+					Replicas:      new(cmp.Or(tt.replicas, 8)),
 					Annotations:   map[string]string{KubeAnnotationDeploymentRollingUpdateMaxUnavailable: base},
 				},
 			})

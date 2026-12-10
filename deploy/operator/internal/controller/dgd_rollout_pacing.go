@@ -84,20 +84,22 @@ func rolloutPacingDeadline(dgd *nvidiacomv1beta1.DynamoGraphDeployment) (time.Ti
 }
 
 // rolloutPacingFallbackMaxUnavailable resolves the DGD's post-deadline
-// maxUnavailable against desired, rounding down like the static setting. An
-// invalid value uses the 25% default. With no surge the result is at least 1,
-// so the rollout can still finish.
-func rolloutPacingFallbackMaxUnavailable(annotations map[string]string, desired, maxSurge int32) int32 {
-	value := intstr.FromString("25%")
-	if v := annotations[KubeAnnotationRolloutPacingFallbackMaxUnavailable]; v != "" {
-		value = intstr.Parse(v)
+// maxUnavailable against desired. The 25% default rounds down but is at least
+// 1, so a small fleet with no free capacity can still finish. A valid
+// annotation is used as written, so an explicit 0 keeps holding. An invalid
+// annotation uses the default.
+func rolloutPacingFallbackMaxUnavailable(annotations map[string]string, desired int32) int32 {
+	fallback := max(desired/4, 1)
+	v := annotations[KubeAnnotationRolloutPacingFallbackMaxUnavailable]
+	if v == "" {
+		return fallback
 	}
+
+	// A set annotation replaces the default only when it parses to a non-negative count.
+	value := intstr.Parse(v)
 	unavailable, err := intstr.GetScaledValueFromIntOrPercent(&value, int(desired), false)
 	if err != nil || unavailable < 0 {
-		unavailable = int(desired) / 4
-	}
-	if maxSurge == 0 {
-		unavailable = max(unavailable, 1)
+		return fallback
 	}
 	return int32(unavailable)
 }

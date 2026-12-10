@@ -1619,7 +1619,7 @@ func (r *dgdWorkerRolloutReconciler) buildRollingUpdateContext(
 			if err != nil {
 				return dynamo.RollingUpdateContext{}, err
 			}
-			fallback := rolloutPacingFallbackMaxUnavailable(dgd.Annotations, desired, maxSurge)
+			fallback := rolloutPacingFallbackMaxUnavailable(dgd.Annotations, desired)
 			pacing := resolveRolloutPacingFloor(decision, found, dgd.Generation, deadline, hasDeadline, now, desired, maxUnavailable, fallback)
 			minAvailable = pacing.Floor
 			oldTarget, newTarget = rollingStepTargets(desired, maxSurge, minAvailable, oldState, newState, holdOldGeneration)
