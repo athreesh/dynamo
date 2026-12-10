@@ -43,7 +43,7 @@ class KubeBackend:
         self.generation = 0
         self.serving_name = self.serving_uid = self.borrower_name = self.borrower_uid = None
         self.serving_gpu = self.borrower_gpu = None
-        self.uids, self.observed, self.exited_lease = {}, {}, None
+        self.uids, self.observed, self.exited_lease, self.unreleased = {}, {}, None, None
 
     def adopt(self, serving_name):
         """Take over an already running serving pod as this slot's replica."""
@@ -146,7 +146,17 @@ class KubeBackend:
         return {**self.uids, **self.observed}
 
     def cleanup(self):
-        """Never leave a borrower holding the GPU after a failed cycle."""
+        """Never leave a borrower holding the GPU after a failed cycle. The
+        delete is sent here; its release is still unconfirmed, so the pod's
+        identity is kept for confirm_released."""
         if self.borrower_name:
-            self.kube.delete_pod(self.borrower_name, self.borrower_uid)
-            self.borrower_name = self.borrower_uid = None
+            self.unreleased = (self.borrower_name, self.borrower_uid, self.borrower_gpu)  # kept even if the delete fails
+            self.borrower_name = self.borrower_uid = self.borrower_gpu = None
+            self.kube.delete_pod(*self.unreleased[:2])
+
+    def confirm_released(self, deadline):
+        """Block until a borrower deleted by cleanup has given its GPU back.
+        Nothing may be created on the slot before this returns."""
+        if self.unreleased:
+            self._released("cleanup", *self.unreleased, deadline)
+            self.unreleased = None
