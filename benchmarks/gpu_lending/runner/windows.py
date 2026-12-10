@@ -1,0 +1,110 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+"""Live lending loop for one replay window, with lending on or off.
+
+Once a second the loop measures demand, asks the hold controller (the same
+one the offline harvest model uses) how many GPUs serving must hold, and
+lends or recalls slots to match. With lending off it only records what the
+controller would have done, so the two arms of a pair run the same code and
+differ in nothing but the handoffs.
+"""
+
+import json
+import threading
+import time
+from dataclasses import asdict
+
+from ..cycle.machine import Clock, run_cycle
+from .cohort import audit, recover
+
+SERVING, LENT = "serving", "lent"
+
+
+class LeaseClock(Clock):
+    """The cycle's lease lasts until the loop asks for the GPU back."""
+
+    def __init__(self, recall):
+        self.recall = recall
+
+    def sleep(self, seconds):
+        self.recall.wait(seconds)
+
+
+class Slot:
+    def __init__(self, backend):
+        self.backend, self.state = backend, SERVING
+        self.recall, self.thread = threading.Event(), None
+
+
+class LendingLoop:
+    def __init__(self, slots, gateway, controller, *, slots_per_replica, out_dir, lending=True,
+                 max_lease_s=6 * 3600.0, recall_timeout_s=300.0, recover_timeout_s=600.0, cycle_clock=None):  # fmt: skip
+        """slots_per_replica: requests in flight that one replica carries at its calibrated capacity."""
+        self.slots, self.gateway, self.controller = slots, gateway, controller
+        self.slots_per_replica, self.out_dir, self.lending = slots_per_replica, out_dir, lending
+        self.max_lease_s, self.recall_timeout_s, self.recover_timeout_s = max_lease_s, recall_timeout_s, recover_timeout_s
+        self.cycle_clock, self.count, self.lock, self.failure = cycle_clock, 0, threading.Lock(), None
+
+    def demand_gpus(self):
+        return sum(self.gateway.in_flight.values()) / self.slots_per_replica
+
+    def tick(self, t_s):
+        """One control step. Returns the record written for this second."""
+        demand = self.demand_gpus()
+        hold = max(1, self.controller.update(t_s, demand))  # never lend the last replica
+        serving = [s for s in self.slots if s.state == SERVING]
+        lent = [s for s in self.slots if s.state == LENT and not s.recall.is_set()]
+        if self.lending and self.failure is None:
+            for slot in lent[: max(0, hold - len(serving))]:
+                slot.recall.set()  # demand needs it back
+            idle = [s for s in serving if s.thread is None]
+            for slot in idle[: max(0, len(serving) - hold)]:
+                if self.failure is None:
+                    self._lend(slot)
+        record = {"t_s": t_s, "demand_gpus": round(demand, 3), "hold": hold,
+                  "serving": sum(s.state == SERVING for s in self.slots)}  # fmt: skip
+        with open(f"{self.out_dir}/control.jsonl", "a") as stream:
+            stream.write(json.dumps(record) + "\n")
+        return record
+
+    def _lend(self, slot):
+        slot.state, self.count = LENT, self.count + 1
+        slot.recall.clear()
+        cycle_id = f"w{self.count:05d}"
+
+        def cycle():
+            try:
+                clock = self.cycle_clock or LeaseClock(slot.recall)
+                result = run_cycle(slot.backend, cycle_id, lease_s=self.max_lease_s,
+                                   recall_timeout_s=self.recall_timeout_s, clock=clock)  # fmt: skip
+                with self.lock, open(f"{self.out_dir}/cycles.jsonl", "a") as stream:
+                    record = {"cycle": asdict(result), "slot": slot.backend.slot}
+                    stream.write(json.dumps(record, sort_keys=True) + "\n")  # on disk before any recovery
+                acted = recover(slot.backend, self.recover_timeout_s)
+                with self.lock, open(f"{self.out_dir}/cycles.jsonl", "a") as stream:
+                    stream.write(json.dumps({"recovery": {"cycle_id": cycle_id, "acted": acted}}) + "\n")
+            except Exception as error:  # noqa: BLE001 - stops further lending; the loop reports it
+                self.failure = error
+            finally:
+                slot.state, slot.thread = SERVING, None
+
+        slot.thread = threading.Thread(target=cycle)
+        slot.thread.start()
+
+    def run(self, duration_s, clock=time):
+        """Tick once a second for duration_s, then call every lent GPU back and wait."""
+        audit(self.slots[0].backend.kube, [s.backend for s in self.slots])
+        start = clock.monotonic()
+        for second in range(int(duration_s)):
+            self.tick(second)
+            clock.sleep(max(0.0, start + second + 1 - clock.monotonic()))
+        self.finish()
+
+    def finish(self):
+        for slot in self.slots:
+            slot.recall.set()
+        for thread in [s.thread for s in self.slots if s.thread is not None]:
+            thread.join()
+        if self.failure is not None:
+            raise self.failure
