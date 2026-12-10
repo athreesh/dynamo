@@ -169,7 +169,9 @@ trace, so clip the trace below the context limit with that margin.
 **GPU-hour guard.** `monitor.sh` only samples (every 15 s); it does not stop anything. Integrate its
 samples during the run (`gpuhours.py`) and start teardown *below* the user's GPU-hour budget, with
 headroom for one polling interval and for Pod deletion (Pods can hold GPUs for 20 s or more after
-the delete): at the GPUs in use, budget − GPUs × (poll + ~60 s). A 15-minute replay on 8 GPUs is
+the delete): stop at budget − G × (poll_s + 60) / 3600 GPU-h, where G is the most GPUs the
+deployment can hold at once (the Planner's `max_gpu_budget`, not the GPUs in use now). Example: a
+4 GPU-h budget with up to 8 GPUs and a 15 s poll stops at about 3.83 GPU-h. A 15-minute replay on 8 GPUs is
 2 GPU-h before startup time.
 Select this DGD's Pods with `nvidia.com/dynamo-graph-deployment-name=<dgd>`; component names
 change across a re-fit (`worker` becomes `prefill`/`decode`), and an agg worker is labelled
