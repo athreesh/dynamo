@@ -56,7 +56,7 @@ class FakeKube:
         return True
 
     def gpu_uuid(self, name):
-        return "GPU-0"
+        return "GPU-b" if "borrow" in name else "GPU-0"
 
     # Host view: the node lets go later than the virtual pod object disappears.
     def host_pod_gone(self, uid):
@@ -90,10 +90,17 @@ class FakeGateway:
 
 
 class FakeRollouts:
+    """The borrower finishes one more trajectory while it terminates."""
+
+    def __init__(self, kube):
+        self.kube = kube
+
     def first_token(self, lease, deadline):
         pass
 
     def work(self, lease):
+        if self.kube.pod(lease) is not None:
+            return s.BorrowerWork(3, 3000, 1250)
         return s.BorrowerWork(4, 4000, 250)
 
 
@@ -102,7 +109,7 @@ def make(clock, mechanism=SNAPSHOT_RESTORE, **kube_args):
     kube.create({"metadata": {"name": "slot0-serve-0", "labels": {"role": "serving"}}})
     serving = {"restore_from": "snap"} if mechanism == SNAPSHOT_RESTORE else {"model_path": "/m"}
     backend = KubeBackend(
-        kube, FakeGateway(clock), FakeRollouts(), kube, slot="slot0", mechanism=mechanism,
+        kube, FakeGateway(clock), FakeRollouts(kube), kube, slot="slot0", mechanism=mechanism,
         serving=serving, borrower={"model_path": "/b"}, clock=clock,
     )  # fmt: skip
     backend.adopt("slot0-serve-0")
@@ -122,7 +129,9 @@ def test_clean_cycle_sequences_the_handoff(mechanism):
     assert result.work.tokens_completed == 4000 and backend.gateway.routed == {"slot0-serve-1"}
     assert result.recall_seconds == pytest.approx(2.0 + 20.0 + 0.5, abs=0.5)
     assert {"slot0-borrow-1", "slot0-serve-1", "borrower_kubelet_released_ns"} <= set(result.identity)
-    assert result.identity["serving_gpu"] == "GPU-0"
+    gpus = {k: result.identity[k] for k in ("serving_gpu_before", "borrower_gpu", "serving_gpu_after")}
+    assert gpus == {"serving_gpu_before": "GPU-0", "borrower_gpu": "GPU-b", "serving_gpu_after": "GPU-0"}
+    assert result.work.trajectories_completed == 4  # read after the borrower exited, not at the delete
     restored = kube.pods["slot0-serve-1"]["m"]["metadata"].get("annotations")
     assert (restored is not None) == (mechanism == SNAPSHOT_RESTORE)
 
@@ -171,6 +180,16 @@ def test_node_that_never_releases_blocks_serving_and_times_out():
     result = run_cycle(backend, "c1", lease_s=60, lend_timeout_s=30, clock=clock)
     assert result.outcome == s.TIMEOUT and result.failed_phase == s.SERVING_RELEASED
     assert [e for e in kube.log if e[0] == "apply"] == [("apply", "slot0-serve-0")]
+
+
+def test_second_cycle_on_a_slot_records_only_its_own_pods():
+    clock = Clock()
+    backend, _ = make(clock)
+    run_cycle(backend, "c1", lease_s=60, clock=clock)
+    second = run_cycle(backend, "c2", lease_s=60, clock=clock)
+    assert second.outcome == s.OK
+    pods_seen = {k for k in second.identity if k.startswith("slot0-")}
+    assert pods_seen == {"slot0-serve-1", "slot0-borrow-2", "slot0-serve-2"}
 
 
 def test_mechanism_must_match_the_serving_spec():

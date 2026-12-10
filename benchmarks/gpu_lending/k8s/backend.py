@@ -47,6 +47,7 @@ class KubeBackend:
             raise RuntimeError(f"no pod {serving_name} to adopt")
         self.serving_name, self.serving_uid = serving_name, pod["metadata"]["uid"]
         self.serving_gpu = self.kube.gpu_uuid(serving_name)
+        self.observed["serving_gpu_before"] = self.serving_gpu
 
     def _until(self, condition, deadline, what):
         while not condition():
@@ -78,6 +79,9 @@ class KubeBackend:
 
     # Lend
     def drain_serving(self, deadline):
+        # A cycle's evidence starts here, so one slot's cycles do not mix.
+        self.uids = {self.serving_name: self.serving_uid}
+        self.observed = {"serving_gpu_before": self.serving_gpu}
         self.gateway.remove(self.serving_name)
         self.gateway.wait_drained(self.serving_name, deadline)
 
@@ -93,6 +97,7 @@ class KubeBackend:
         self.borrower_name = name  # set only once the UID is known
         self._until(lambda: self.kube.is_ready(self.borrower_name), deadline, "borrower readiness")
         self.borrower_gpu = self.kube.gpu_uuid(self.borrower_name)
+        self.observed["borrower_gpu"] = self.borrower_gpu
 
     def borrower_first_token(self, deadline):
         self.rollouts.first_token(self.borrower_name, deadline)
@@ -100,11 +105,14 @@ class KubeBackend:
     # Recall
     def stop_borrower(self, deadline):
         self.kube.delete_pod(self.borrower_name, self.borrower_uid)
-        return self.rollouts.work(self.borrower_name)
 
     def wait_device_released(self, deadline):
-        self._released("borrower", self.borrower_name, self.borrower_uid, self.borrower_gpu, deadline)
+        """Returns the lease's work, read only after the borrower has exited:
+        a trajectory it finished while terminating still counts."""
+        name = self.borrower_name
+        self._released("borrower", name, self.borrower_uid, self.borrower_gpu, deadline)
         self.borrower_name = self.borrower_uid = self.borrower_gpu = None
+        return self.rollouts.work(name)
 
     def start_serving(self, deadline):
         name = f"{self.slot}-serve-{self.generation}"
@@ -114,6 +122,7 @@ class KubeBackend:
     def wait_engine_ready(self, deadline):
         self._until(lambda: self.kube.is_ready(self.serving_name), deadline, "serving readiness")
         self.serving_gpu = self.kube.gpu_uuid(self.serving_name)
+        self.observed["serving_gpu_after"] = self.serving_gpu
 
     def first_token(self, deadline):
         ip = self.kube.pod(self.serving_name)["status"]["podIP"]
@@ -124,8 +133,8 @@ class KubeBackend:
         return self.gateway.recall_endpoint(self.serving_name, deadline)
 
     def identity(self):
-        gpus = {"serving_gpu": self.serving_gpu or "", "borrower_gpu": self.borrower_gpu or ""}
-        return {**self.uids, **self.observed, **gpus}
+        """Pod UIDs, GPU UUIDs and release observations seen during the cycle."""
+        return {**self.uids, **self.observed}
 
     def cleanup(self):
         """Never leave a borrower holding the GPU after a failed cycle."""
