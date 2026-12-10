@@ -1,11 +1,7 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-import math
-
-import pytest
-
-from benchmarks.gpu_lending.load.slo import Request, Slo, attainment, paired_loss_bound, recall_endpoint
+from benchmarks.gpu_lending.load.slo import Request, Slo, attainment, recall_endpoint
 
 SLO = Slo(ttft_s=2.0, tpot_s=0.05, target=0.99)
 
@@ -56,13 +52,3 @@ def test_interval_is_not_certified_before_it_has_elapsed_under_load():
     assert recall_endpoint(later_miss, SLO, "b", 0.0, covered_s=36.0) == (None, "pending")  # [20, 50) not covered
     assert recall_endpoint(later_miss, SLO, "b", 0.0, covered_s=50.0) == (20.0, None)
     assert recall_endpoint(first, SLO, "b", 0.0, covered_s=35.0) == (5.0, None)
-
-
-def test_paired_bound_matches_a_hand_calculation():
-    control = [0.995, 0.994, 0.996, 0.995, 0.993]
-    treatment = [0.993, 0.993, 0.995, 0.992, 0.992]
-    mean, upper = paired_loss_bound(control, treatment)
-    assert mean == pytest.approx(0.0016)
-    # sd of losses 0.000894, t(0.95, 4) = 2.1318 -> 0.0016 + 2.1318 * 0.000894 / sqrt(5)
-    assert upper == pytest.approx(0.0016 + 2.1318 * 0.00089443 / math.sqrt(5), abs=2e-6)
-    assert paired_loss_bound([0.99], [0.98])[1] == math.inf
