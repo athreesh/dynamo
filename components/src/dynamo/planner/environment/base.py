@@ -9,7 +9,7 @@ import logging
 from typing import Optional
 
 from dynamo.planner.config.backend_components import WORKER_COMPONENT_NAMES
-from dynamo.planner.config.defaults import SubComponentType, TargetReplica
+from dynamo.planner.config.defaults import PoolDemand, SubComponentType, TargetReplica
 from dynamo.planner.config.planner_config import PlannerConfig
 from dynamo.planner.connectors.base import (
     PlannerConnector,
@@ -222,16 +222,13 @@ class PlannerEnvironmentImpl(PlannerEnvironment):
     async def apply_scaling(
         self, targets: list[TargetReplica], blocking: bool = False
     ) -> None:
-        # Publish the paced-rollout floor first: the operator holds replica
-        # writes during a rollout, but the floor still paces it. Only the
-        # Kubernetes connector publishes, and a failure must not block scaling.
+        await self.controller.set_component_replicas(targets, blocking=blocking)
+
+    def publish_rollout_floors(self, demands: list[PoolDemand]) -> None:
+        # Only the Kubernetes connector paces rollouts.
         publish = getattr(self.controller, "publish_rollout_floors", None)
         if publish is not None:
-            try:
-                publish(targets, self.config.throughput_adjustment_interval_seconds)
-            except Exception:
-                logger.exception("Failed to publish the rollout pacing floor")
-        await self.controller.set_component_replicas(targets, blocking=blocking)
+            publish(demands, self.config.throughput_adjustment_interval_seconds)
 
     async def apply_batch_drain_limits(
         self, decisions: list[BatchDrainLimitDecision]

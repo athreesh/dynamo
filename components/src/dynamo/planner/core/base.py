@@ -24,7 +24,7 @@ import aiohttp.web
 from prometheus_client import REGISTRY, start_http_server
 
 from dynamo.common.utils.prometheus import get_prometheus_typed
-from dynamo.planner.config.defaults import SubComponentType, TargetReplica
+from dynamo.planner.config.defaults import PoolDemand, SubComponentType, TargetReplica
 from dynamo.planner.config.planner_config import PlannerConfig
 from dynamo.planner.connectors.kubernetes import KubernetesConnector
 from dynamo.planner.control_api import (
@@ -1237,6 +1237,39 @@ class NativePlannerBase:
             return
         await self.environment.apply_scaling(targets, blocking=blocking)
 
+    def _publish_rollout_floors(
+        self, tick_input: TickInput, diagnostics: TickDiagnostics
+    ) -> None:
+        """Publish each sized pool's demand as its paced-rollout floor.
+
+        Runs on every throughput tick, so a steady load keeps the floor fresh.
+        An unsized pool publishes nothing: the operator uses its static floor.
+        """
+        traffic, diag = tick_input.traffic, diagnostics
+        if self.config.advisory or traffic is None or traffic.duration_s <= 0:
+            return
+        if diag.predicted_num_req is None:
+            return
+        rps = max(diag.predicted_num_req, traffic.num_req) / traffic.duration_s
+        pools = (
+            (self.require_prefill, SubComponentType.PREFILL, diag.engine_rps_prefill),
+            (self.require_decode, SubComponentType.DECODE, diag.engine_rps_decode),
+        )
+        try:
+            demands = [
+                PoolDemand(
+                    sub_component_type=pool,
+                    component_name=self._required_worker_info(pool).k8s_name,
+                    replicas=rps / engine_rps,
+                )
+                for required, pool, engine_rps in pools
+                if required and engine_rps
+            ]
+            if demands:
+                self.environment.publish_rollout_floors(demands)
+        except Exception:  # scaling must still run
+            logger.exception("Failed to publish the rollout pacing floor")
+
     def _log_decision_summary(self, effects: PlannerEffects) -> None:
         """Log a one-line summary of the scaling decision after each tick.
 
@@ -1399,6 +1432,8 @@ class NativePlannerBase:
                 self._live_retune.on_effects(effects)
             except Exception:
                 logger.exception("Live retune failed to take the tick's effects")
+        if tick.run_throughput_scaling:
+            self._publish_rollout_floors(tick_input, effects.diagnostics)
         await self._submit_effects(effects, config_generation)
         emit_diagnostics = self._should_emit_tick_diagnostics(tick, effects)
         if emit_diagnostics:
