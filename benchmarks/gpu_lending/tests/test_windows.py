@@ -56,6 +56,7 @@ def loop(tmp_path, monkeypatch):
             slots, gateway, HoldController(capacity=4, margin=0.1, window_s=3), slots_per_replica=10,
             out_dir=str(out), max_lease_s=120, cycle_clock=clock,
         )  # fmt: skip
+        made.tick = lambda t_s, tick=made.tick: tick(t_s + 3)  # tests start after the 3 s look-back
         return made, slots, out
 
     return build, gateway
@@ -69,6 +70,8 @@ def test_controller_lends_idle_slots_and_keeps_what_demand_needs(loop):
     build, gateway = loop
     lending, slots, out = build()
     gateway.in_flight["a"] = 25  # 2.5 replicas' worth: hold = ceil(2.75) = 3
+    assert lending.tick(-3)["hold"] == 4 and lending.count == 0  # the run's first second: nothing is lent yet
+    assert slots[0].backend.interrupted == slots[0].recall.is_set  # a recall can cut a borrower's start short
     record = lending.tick(0)
     assert (record["demand_gpus"], record["hold"]) == (2.5, 3)
     cycles = records(out, "cycles.jsonl")
@@ -166,12 +169,6 @@ def test_a_failed_cycle_stops_further_lending_and_is_raised(loop, monkeypatch):
     assert lending.count == before  # no new lease after a failure
     with pytest.raises(RuntimeError, match="recovery failed"):
         lending.finish()
-
-
-def test_read_schedule(tmp_path):
-    path = tmp_path / "window.csv"
-    path.write_text("0.25,928,41\n1.5,3830,342\n")
-    assert windows.read_schedule(path) == [(0.25, 928, 41), (1.5, 3830, 342)]
 
 
 def test_a_repeated_launch_cannot_reuse_an_output_directory(tmp_path, monkeypatch):

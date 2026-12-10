@@ -62,6 +62,7 @@ class Slot:
     def __init__(self, backend):
         self.backend, self.state = backend, SERVING
         self.recall, self.thread = threading.Event(), None
+        backend.interrupted = self.recall.is_set  # a recall cuts a borrower's start short
 
 
 class LendingLoop:
@@ -80,6 +81,8 @@ class LendingLoop:
         """One control step. Returns the record written for this second."""
         demand = self.demand_gpus()
         hold = max(1, self.controller.update(t_s, demand))  # never lend the last replica
+        if t_s < self.controller.window_s:
+            hold = len(self.slots)  # no lending until a full look-back of demand has been seen
         serving = [s for s in self.slots if s.backend.serving_name in s.backend.gateway.replicas]  # routable now
         lent = [s for s in self.slots if s.state == LENT and not s.recall.is_set()]
         returning = sum(s.state == LENT and s.recall.is_set() for s in self.slots)  # already called back
@@ -138,14 +141,6 @@ class LendingLoop:
             raise self.failure
 
 
-def read_schedule(path):
-    """(offset_s, context_tokens, output_tokens) rows from a headerless CSV, in time order."""
-    import csv
-
-    with open(path, newline="") as stream:
-        return [(float(t), int(c), int(g)) for t, c, g in csv.reader(stream)]
-
-
 def main(argv=None):
     """In-cluster entry point: replay one window against the running pool, as either arm."""
     import argparse
@@ -159,6 +154,7 @@ def main(argv=None):
     from ..k8s.ledger import LedgerDir
     from ..load import client
     from ..load.gateway import Gateway
+    from ..load.schedule import read_schedule
     from ..load.slo import Slo
     from .cohort import check_start
 
