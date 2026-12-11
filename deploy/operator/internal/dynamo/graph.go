@@ -273,6 +273,9 @@ type RolloutPacing struct {
 	// ExpiresAt is when the applied decision stops being valid; zero without
 	// one.
 	ExpiresAt time.Time
+	// Decision is the decision annotation the step read, as written; empty
+	// without one. It is logged with every old-replica target change.
+	Decision string
 }
 
 // GenerateDynamoComponentsDeployments generates a map of DynamoComponentDeployments from a DynamoGraphConfig.

@@ -1204,11 +1204,18 @@ func (r *dgdWorkerRolloutReconciler) scaleOldWorkerDCDs(
 			return fmt.Errorf("failed to patch old worker DCD %s replicas: %w", dcd.Name, err)
 		}
 
+		// Record what set this target: the pacing reason, floor and decision of the same step (empty when not paced).
+		pacing := rollingUpdateCtx.PacingByComponent[componentName]
 		logger.Info("Scaled old worker DCD",
 			"dcdName", dcd.Name,
 			"component", componentName,
 			"oldReplicas", currentReplicas,
-			"newReplicas", desiredReplicas)
+			"newReplicas", desiredReplicas,
+			"dgdGeneration", dgd.Generation,
+			"pacingReason", pacing.Reason,
+			"pacingFloor", pacing.Floor,
+			"pacingStaticFloor", pacing.StaticFloor,
+			"pacingDecision", pacing.Decision)
 	}
 
 	return nil
@@ -1621,6 +1628,7 @@ func (r *dgdWorkerRolloutReconciler) buildRollingUpdateContext(
 			}
 			fallback := rolloutPacingFallbackMaxUnavailable(dgd.Annotations, desired)
 			pacing := resolveRolloutPacingFloor(decision, found, dgd.Generation, deadline, hasDeadline, now, desired, maxUnavailable, fallback)
+			pacing.Decision = decision
 			minAvailable = pacing.Floor
 			oldTarget, newTarget = rollingStepTargets(desired, maxSurge, minAvailable, oldState, newState, holdOldGeneration)
 			staticOldTarget, _ := rollingStepTargets(desired, maxSurge, pacing.StaticFloor, oldState, newState, holdOldGeneration)
