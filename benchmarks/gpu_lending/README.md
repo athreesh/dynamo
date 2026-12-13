@@ -35,6 +35,8 @@ The config is one JSON file: `virtual_kubeconfig`, `namespace`, `nvml_namespace`
 `nvml_container`, `host_kubeconfig`, `host_namespace` (the same cluster twice unless the namespace is a
 virtual cluster), `lengths`, `capacity_rps`, `pool_size`, `slo`, `ledger_dir`, `mechanism`, `serving`,
 `borrower`; windows add `slots_per_replica`, `margin`, `window_s`.
+A `node_name` inside `serving` creates each returning serving pod already bound to that node, so a recall
+does not wait for the scheduler to see the released GPU.
 
 ## Steps
 
