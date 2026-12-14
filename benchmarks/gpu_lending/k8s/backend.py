@@ -73,20 +73,16 @@ class KubeBackend:
         gone, the host pod for that UID is gone (kubelet), and NVML shows no
         process on the GPU. Only then may the next pod be created.
 
-        A pod whose GPU was never learned is refused, unless the host showed
-        it unbound just before its delete: a pod that never reached the node
-        held no device, and the missing third fact is recorded as such.
+        A pod whose GPU was never learned is refused: without the device,
+        the third fact cannot be observed.
         """
-        checks = [
+        checks = (
             ("virtual_pod_gone", lambda: self.kube.pod(name) is None),
             ("kubelet_released", lambda: self.host.host_pod_gone(uid)),
             ("nvml_released", lambda: self.host.gpu_idle(gpu)),
-        ]
+        )
         if gpu is None:
-            if self.observed.get("borrower_never_bound") != name:
-                raise RuntimeError(f"{role} {name}: GPU unknown, so its release cannot be confirmed")
-            checks.pop()
-            self.observed[f"{role}_nvml_unobserved"] = name
+            raise RuntimeError(f"{role} {name}: GPU unknown, so its release cannot be confirmed")
         for label, check in checks:
             self._until(check, deadline, f"{role} {label}")
             self.observed[f"{role}_{label}_ns"] = str(self.clock.monotonic_ns())
@@ -110,26 +106,23 @@ class KubeBackend:
         self.borrower_uid = self._start(name, self.borrower, "borrower")
         self.borrower_name = name  # set only once the UID is known
         self._until(lambda: self.interrupted() or self.kube.is_ready(name), deadline, "borrower readiness")
-        if self.kube.is_ready(name):  # a recall can end the wait first: that borrower's GPU is never learned
+        if self.kube.is_ready(name):  # a recall can end the wait first; stop_borrower then asks before deleting
             self.borrower_gpu = self.kube.gpu_uuid(name)
             self.observed["borrower_gpu"] = self.borrower_gpu
 
     def _identify_borrower(self, deadline=None):
-        """Settle what a borrower that never got ready holds, right before its delete.
+        """Learn the GPU of a borrower that never got ready, before it is deleted.
 
-        Either the host shows it unbound (no node, so no device), or its
-        container answers with the GPU it was given. With a deadline this is
-        retried while the container is still coming up; without one it is a
-        single attempt, and an unknown GPU is left for the release check to refuse.
+        Only its own container can say which GPU it was given, so the delete
+        waits for the container to answer. With a deadline the question is
+        retried; without one it is asked once. A GPU still unknown afterwards
+        is left for the release check to refuse.
         """
         while self.borrower_gpu is None:
-            if not self.host.host_pod_bound(self.borrower_uid):
-                self.observed["borrower_never_bound"] = self.borrower_name
-                return
             try:
                 self.borrower_gpu = self.kube.gpu_uuid(self.borrower_name) or None
             except RuntimeError:
-                pass  # bound, container not up yet
+                pass  # not on a node yet, or its container is not up
             if self.borrower_gpu is not None:
                 self.observed["borrower_gpu"] = self.borrower_gpu
             elif deadline is None or self.clock.monotonic() >= deadline:

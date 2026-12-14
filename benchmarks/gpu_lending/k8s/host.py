@@ -29,12 +29,6 @@ class HostObserver:
         items = json.loads(self.host_kube.kubectl("get", "pods", "-o", "json"))["items"]
         return not any(p["metadata"].get("annotations", {}).get(VIRTUAL_UID) == virtual_uid for p in items)
 
-    def host_pod_bound(self, virtual_uid):
-        """True once the host pod for that UID has a node. Before that it holds no device."""
-        items = json.loads(self.host_kube.kubectl("get", "pods", "-o", "json"))["items"]
-        mine = [p for p in items if p["metadata"].get("annotations", {}).get(VIRTUAL_UID) == virtual_uid]
-        return any(p["spec"].get("nodeName") for p in mine)
-
     def gpu_idle(self, gpu_uuid):
         """True when NVML lists the GPU and no compute process on it.
 
