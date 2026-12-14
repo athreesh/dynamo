@@ -72,12 +72,18 @@ class KubeBackend:
         Three separate facts, each stamped when first seen: the virtual pod is
         gone, the host pod for that UID is gone (kubelet), and NVML shows no
         process on the GPU. Only then may the next pod be created.
+
+        A pod deleted before it was ready has no known GPU. Its release rests
+        on the first two facts, and the missing third is recorded as such.
         """
-        checks = (
+        checks = [
             ("virtual_pod_gone", lambda: self.kube.pod(name) is None),
             ("kubelet_released", lambda: self.host.host_pod_gone(uid)),
             ("nvml_released", lambda: self.host.gpu_idle(gpu)),
-        )
+        ]
+        if gpu is None:
+            checks.pop()
+            self.observed[f"{role}_nvml_unobserved"] = name
         for label, check in checks:
             self._until(check, deadline, f"{role} {label}")
             self.observed[f"{role}_{label}_ns"] = str(self.clock.monotonic_ns())
@@ -101,8 +107,9 @@ class KubeBackend:
         self.borrower_uid = self._start(name, self.borrower, "borrower")
         self.borrower_name = name  # set only once the UID is known
         self._until(lambda: self.interrupted() or self.kube.is_ready(name), deadline, "borrower readiness")
-        self.borrower_gpu = self.kube.gpu_uuid(self.borrower_name)
-        self.observed["borrower_gpu"] = self.borrower_gpu
+        if self.kube.is_ready(name):  # a recall can end the wait first: that borrower's GPU is never learned
+            self.borrower_gpu = self.kube.gpu_uuid(name)
+            self.observed["borrower_gpu"] = self.borrower_gpu
 
     interrupted = staticmethod(lambda: False)  # a caller may replace it: a recall ends both borrower waits
 

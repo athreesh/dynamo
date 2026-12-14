@@ -56,6 +56,7 @@ class FakeKube:
         return True
 
     def gpu_uuid(self, name):
+        assert "borrow" not in name or self.is_ready(name), f"exec into {name} before its container is up"
         return "GPU-b" if "borrow" in name else "GPU-0"
 
     # Host view: the node lets go later than the virtual pod object disappears.
@@ -138,6 +139,8 @@ def test_clean_cycle_sequences_the_handoff(mechanism):
     kube.stuck, backend.interrupted = {"borrower"}, lambda: True  # recalled while the borrower never gets ready
     again = run_cycle(backend, "c2", lease_s=120, clock=clock)
     assert again.outcome == s.OK and kube.log[-2:] == [("delete", "slot0-t-borrow-2"), ("apply", "slot0-t-serve-2")]
+    assert "borrower_gpu" not in again.identity  # never learned, so no device check was possible
+    assert again.identity["borrower_nvml_unobserved"] == "slot0-t-borrow-2" and "borrower_kubelet_released_ns" in again.identity
 
 
 def test_slow_serving_start_is_a_timeout_and_slot_can_cycle_again():
