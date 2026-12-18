@@ -33,6 +33,7 @@ def serving_pod(
     env_extra=None,
     cpu="8",
     memory="48Gi",
+    node_name=None,
 ):
     """A one-GPU pod running k8s/serving_app.py from the serving-app ConfigMap.
 
@@ -40,6 +41,8 @@ def serving_pod(
     annotation and no arguments, because the engine comes from the snapshot.
     checkpoint parks a freshly started engine for capture instead of serving.
     script picks another program from the same ConfigMap (the rollout borrower).
+    node_name creates the pod already bound to that node, so the scheduler is
+    not asked; the kubelet admits it and assigns the GPU.
     """
     if restore_from and (checkpoint or model_path):
         raise ValueError("a restored pod takes its model and mode from the snapshot")
@@ -74,11 +77,13 @@ def serving_pod(
         container["args"] = [json.dumps({"model": model_path, **(engine_args or {})})]
         if checkpoint:
             env.append({"name": "LENDING_CHECKPOINT", "value": "1"})
+    pinned = {"nodeName": node_name} if node_name else {}
     return {
         "apiVersion": "v1",
         "kind": "Pod",
         "metadata": metadata,
         "spec": {
+            **pinned,
             "restartPolicy": "Never",
             "terminationGracePeriodSeconds": 1,
             "runtimeClassName": "nvidia",

@@ -19,7 +19,9 @@ class FakeKube:
 
     namespace = "ns"
 
-    def __init__(self, clock, ready_s=20.0, gone_s=2.0, stuck=(), fail_create=(), host_lag_s=0.0, nvml_lag_s=0.0):
+    def __init__(self, clock, ready_s=20.0, gone_s=2.0, stuck=(), fail_create=(), host_lag_s=0.0, nvml_lag_s=0.0,
+                 exec_s=0.0):  # fmt: skip
+        self.exec_s = exec_s  # a borrower's container answers exec after exec_s
         self.host_lag_s, self.nvml_lag_s, self.deleted_at = host_lag_s, nvml_lag_s, {}
         self.clock, self.ready_s, self.gone_s, self.stuck = clock, ready_s, gone_s, set(stuck)
         self.fail_create = set(fail_create)
@@ -56,6 +58,8 @@ class FakeKube:
         return True
 
     def gpu_uuid(self, name):
+        if "borrow" in name and self.clock.now_ns - self.pods[name]["at"] < self.exec_s * 1e9:
+            raise RuntimeError("container not found")
         return "GPU-b" if "borrow" in name else "GPU-0"
 
     # Host view: the node lets go later than the virtual pod object disappears.
@@ -63,6 +67,7 @@ class FakeKube:
         return self.clock.now_ns >= self.deleted_at[uid] + (self.gone_s + self.host_lag_s) * 1e9
 
     def gpu_idle(self, gpu_uuid):
+        assert gpu_uuid is not None
         last = max(self.deleted_at.values(), default=None)
         return last is None or self.clock.now_ns >= last + (self.gone_s + self.nvml_lag_s) * 1e9
 
@@ -138,6 +143,38 @@ def test_clean_cycle_sequences_the_handoff(mechanism):
     kube.stuck, backend.interrupted = {"borrower"}, lambda: True  # recalled while the borrower never gets ready
     again = run_cycle(backend, "c2", lease_s=120, clock=clock)
     assert again.outcome == s.OK and kube.log[-2:] == [("delete", "slot0-t-borrow-2"), ("apply", "slot0-t-serve-2")]
+    assert again.identity["borrower_gpu"] == "GPU-b"  # unready, but on the node: its GPU is still learned and checked
+
+
+def interrupted_cycle(**kube_args):
+    clock = Clock()
+    backend, kube = make(clock, stuck={"borrower"}, **kube_args)
+    backend.interrupted = lambda: True  # the recall arrives while the borrower is still starting
+    return backend, kube, run_cycle(backend, "c1", lease_s=120, recall_timeout_s=60, clock=clock)
+
+
+def test_recalled_borrower_is_not_deleted_before_its_container_can_name_its_gpu():
+    backend, kube, result = interrupted_cycle(exec_s=40.0, nvml_lag_s=8.0)  # 40 s to reach the node and start
+    assert result.outcome == s.OK and result.identity["borrower_gpu"] == "GPU-b"
+    # The borrower (uid-2) was created after the serving pod (uid-1) was deleted, and its own delete waited 40 s.
+    assert kube.deleted_at["uid-2"] - kube.deleted_at["uid-1"] >= 40e9
+    assert "borrower_nvml_released_ns" in result.identity
+
+
+def test_recalled_unready_borrower_on_the_node_waits_for_its_gpu_to_be_idle():
+    # exec answers after 5 s; the GPU stays busy 8 s after the pod objects are gone. FakeKube.create refuses a
+    # serving pod while the node still holds the GPU, so an OK cycle shows the device check ran.
+    backend, kube, result = interrupted_cycle(exec_s=5.0, nvml_lag_s=8.0)
+    assert result.outcome == s.OK and result.identity["borrower_gpu"] == "GPU-b"
+    assert "borrower_nvml_released_ns" in result.identity
+
+
+def test_borrower_on_the_node_with_no_known_gpu_is_refused_and_nothing_is_created():
+    backend, kube, result = interrupted_cycle(exec_s=1e6, nvml_lag_s=8.0)
+    assert result.outcome != s.OK and result.failed_phase == s.DEVICE_RELEASED and "GPU unknown" in result.error
+    with pytest.raises(RuntimeError, match="GPU unknown"):
+        backend.confirm_released(backend.clock.monotonic() + 60)
+    assert kube.log[-1] == ("delete", "slot0-t-borrow-1")  # no serving pod was created after it
 
 
 def test_slow_serving_start_is_a_timeout_and_slot_can_cycle_again():

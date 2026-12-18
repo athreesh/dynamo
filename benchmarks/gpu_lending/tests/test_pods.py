@@ -38,3 +38,9 @@ def test_restored_pod_takes_everything_from_the_snapshot():
         pods.serving_pod("r0", "ns", role="serving", restore_from="snap", model_path="/m")
     with pytest.raises(ValueError):
         pods.serving_pod("r0", "ns", role="serving")
+
+
+def test_node_name_binds_the_pod_without_the_scheduler():
+    pinned = pods.serving_pod("r0", "ns", role="serving", restore_from="snap", node_name="node-a")
+    assert pinned["spec"]["nodeName"] == "node-a"
+    assert "nodeName" not in pods.serving_pod("r0", "ns", role="serving", restore_from="snap")["spec"]
